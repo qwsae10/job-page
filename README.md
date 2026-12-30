@@ -10,4 +10,4 @@ A small phone page for a weekly job list, an application tracker and CV edits. P
 
 Each person opens the page with a private link. The page can only call the `jp_*` database functions, which check that link and return that person's rows. No names, CVs or links belong in this repository.
 
-`vendor/` holds unmodified copies of [PDF.js](https://github.com/mozilla/pdf.js) (Apache 2.0) and [mammoth.js](https://github.com/mwilliamson/mammoth.js) (BSD 2-Clause), with their licenses.
+`vendor/` holds an unmodified copy of [PDF.js](https://github.com/mozilla/pdf.js) (Apache 2.0), with its license.

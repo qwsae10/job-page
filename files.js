@@ -1,11 +1,14 @@
 // Reads text out of an uploaded CV on the phone itself, and makes Word files.
+import { readDocx, fillDocx } from './docx.js';
 
 export async function readText(file) {
   const name = file.name.toLowerCase();
   if (name.endsWith('.pdf') || file.type === 'application/pdf') return pdfText(file);
   if (name.endsWith('.docx')) return docxText(file);
   if (name.endsWith('.txt') || name.endsWith('.md') || file.type.startsWith('text/')) return (await file.text()).trim();
-  throw new Error('That file type can\'t be read here. Use a PDF, a Word file ending in .docx, or paste the text.');
+  if (/\.(indd|idml|pages)$/.test(name)) throw new Error('That kind of file can\'t be read here. Export it as a PDF and upload that.');
+  if (name.endsWith('.doc')) throw new Error('That is an older Word file. Open it in Word, save it as .docx, and upload that.');
+  throw new Error('Use a Word file ending in .docx, or a PDF.');
 }
 
 async function pdfText(file) {
@@ -16,18 +19,23 @@ async function pdfText(file) {
   const pages = [];
   for (let n = 1; n <= Math.min(doc.numPages, 15); n++) {
     const { items } = await (await doc.getPage(n)).getTextContent();
-    let out = '', lastY = null, lastEnd = null;
+    const rows = []; let lastY = null, lastEnd = null;
     for (const it of items) {
-      if (typeof it.str !== 'string') continue;
-      const [, , , , x, y] = it.transform;
-      const size = Math.abs(it.transform[3]) || it.height || 10;
-      if (lastY !== null && Math.abs(y - lastY) > size * 0.5) {
-        out += Math.abs(y - lastY) > size * 2 ? '\n\n' : '\n';
-      } else if (lastEnd !== null && x - lastEnd > size * 0.2 && !/\s$/.test(out) && !/^\s/.test(it.str)) {
-        out += ' ';
-      }
-      out += it.str;
-      if (it.str) { lastY = y; lastEnd = x + it.width; }
+      if (typeof it.str !== 'string' || !it.str) continue;
+      const [, , , , x, y] = it.transform, size = Math.abs(it.transform[3]) || it.height || 10;
+      let row = rows.at(-1);
+      if (!row || Math.abs(y - lastY) > size * 0.5) rows.push(row = { text: '', y, size, x, end: x });
+      else if (x - lastEnd > size * 0.2 && !/\s$/.test(row.text) && !/^\s/.test(it.str)) row.text += x - lastEnd > size * 3 ? ' | ' : ' ';
+      const wide = !it.str.trim() && it.width > size * 3;
+      row.text += wide ? (/ \| $/.test(row.text) ? '' : ' | ') : it.str; lastY = y; lastEnd = row.end = x + it.width;
+    }
+    for (const r of rows) r.text = r.text.trim().replace(/^[\uE000-\uF8FF•·▪●○◦‣](?=\s|\p{L})\s*/u, '- ').replace(/[\uE000-\uF8FF]/g, '').replace(/(\s*\|\s*)+$/, '');
+    // A line that ran to the edge of its column carries on in the next one.
+    let out = '', prev = null; const edge = Math.max(0, ...rows.map((r) => r.end));
+    for (const r of rows.filter((x) => x.text && x.text !== '-')) {
+      const gap = prev ? prev.y - r.y : 0, word = r.text.trim().split(' ')[0].length * r.size * 0.5;
+      const on = prev && !/^[–-] /.test(r.text) && Math.abs(r.size - prev.size) < 0.6 && gap > 0 && gap < r.size * 1.7 && prev.end + word > edge - r.size && !/ \| /.test(prev.text);
+      out += !prev ? r.text : on ? ' ' + r.text : '\n' + r.text; prev = r;
     }
     pages.push(out);
   }
@@ -35,19 +43,7 @@ async function pdfText(file) {
   return tidy(pages.join('\n\n'));
 }
 
-async function docxText(file) {
-  if (!window.mammoth) {
-    await new Promise((ok, no) => {
-      const s = document.createElement('script');
-      s.src = new URL('./vendor/mammoth/mammoth.browser.min.js', import.meta.url).href;
-      s.onload = ok;
-      s.onerror = () => no(new Error('The Word reader didn\'t load. Check your connection and try again.'));
-      document.head.append(s);
-    });
-  }
-  const { value } = await window.mammoth.extractRawText({ arrayBuffer: await file.arrayBuffer() });
-  return tidy(value);
-}
+const docxText = async (file) => tidy(await readDocx(await file.arrayBuffer()));
 
 function tidy(t) {
   return t.replace(/\u0000/g, '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
@@ -91,7 +87,10 @@ function runs(line) {
 
 const para = (style, line) => `<w:p><w:pPr><w:pStyle w:val="${style}"/></w:pPr>${runs(line)}</w:p>`;
 
-export function wordFile(text) {
+// The person's own Word file, with new wording in it.
+export const filledWordFile = async (blob, text) => zip(await fillDocx(await blob.arrayBuffer(), text));
+
+export function wordFile(text, font = 'Calibri') {
   const body = text.replace(/\r/g, '').split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
     if (l.startsWith('### ')) return para('Heading2', l.slice(4));
     if (l.startsWith('## ')) return para('Heading1', l.slice(3));
@@ -107,7 +106,7 @@ export function wordFile(text) {
     '_rels/.rels': `${head}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`,
     'word/_rels/document.xml.rels': `${head}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/></Relationships>`,
     'word/document.xml': `${head}<w:document ${W}><w:body>${body}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1008" w:right="1080" w:bottom="1008" w:left="1080" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>`,
-    'word/styles.xml': `${head}<w:styles ${W}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri"/><w:sz w:val="21"/></w:rPr></w:rPrDefault></w:docDefaults>${
+    'word/styles.xml': `${head}<w:styles ${W}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="${esc(font)}" w:hAnsi="${esc(font)}" w:cs="${esc(font)}"/><w:sz w:val="21"/></w:rPr></w:rPrDefault></w:docDefaults>${
       style('Normal', 'Normal', '<w:spacing w:after="80" w:line="259" w:lineRule="auto"/>', '')}${
       style('Title', 'Title', '<w:spacing w:after="40"/>', '<w:b/><w:sz w:val="34"/>')}${
       style('Heading1', 'heading 1', '<w:keepNext/><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="2" w:color="808080"/></w:pBdr><w:spacing w:before="220" w:after="80"/><w:outlineLvl w:val="0"/>', '<w:b/><w:sz w:val="24"/>')}${
@@ -126,15 +125,15 @@ function crc(bytes) {
 }
 
 function zip(files) {
-  const enc = new TextEncoder(); const parts = []; const central = []; let at = 0;
+  const enc = new TextEncoder(), list = files instanceof Map ? [...files] : Object.entries(files); const parts = []; const central = []; let at = 0;
   const pack = (sizes, vals) => { const v = new DataView(new ArrayBuffer(sizes.reduce((a, b) => a + b, 0))); let o = 0; sizes.forEach((s, i) => { s === 4 ? v.setUint32(o, vals[i], true) : v.setUint16(o, vals[i], true); o += s; }); return new Uint8Array(v.buffer); };
-  for (const [name, text] of Object.entries(files)) {
-    const n = enc.encode(name), d = enc.encode(text), c = crc(d);
+  for (const [name, text] of list) {
+    const n = enc.encode(name), d = typeof text === 'string' ? enc.encode(text) : text, c = crc(d);
     const local = pack([4, 2, 2, 2, 2, 2, 4, 4, 4, 2, 2], [0x04034b50, 20, 0x800, 0, 0, 0x5a21, c, d.length, d.length, n.length, 0]);
     central.push(pack([4, 2, 2, 2, 2, 2, 2, 4, 4, 4, 2, 2, 2, 2, 2, 4, 4], [0x02014b50, 20, 20, 0x800, 0, 0, 0x5a21, c, d.length, d.length, n.length, 0, 0, 0, 0, 0, at]), n);
     parts.push(local, n, d); at += local.length + n.length + d.length;
   }
-  const size = central.reduce((a, b) => a + b.length, 0), count = Object.keys(files).length;
+  const size = central.reduce((a, b) => a + b.length, 0), count = list.length;
   const end = pack([4, 2, 2, 2, 2, 4, 4, 2], [0x06054b50, 0, 0, count, count, size, at, 0]);
   return new Blob([...parts, ...central, end], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
 }

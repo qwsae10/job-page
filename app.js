@@ -1,7 +1,8 @@
 import { SUPABASE_URL } from './config.js';
 import { remote } from './api.js';
 import { GROUPS } from './questions.js';
-import { readText, toBase64, fromBase64, download, wordFile } from './files.js';
+import { readText, toBase64, fromBase64, download, wordFile, filledWordFile } from './files.js';
+import { changes, fontOf } from './docx.js';
 
 const app = document.getElementById('app');
 const toastBox = document.getElementById('toast');
@@ -137,10 +138,7 @@ const adLink = (job) => safeUrl(job.url) && h('a', { class: 'btn', href: safeUrl
 
 async function start(job) {
   Object.assign(job, await call('start', { p_job: job.id }));
-  let asked = false;
-  if (S.materials.cv && !S.kits.some((k) => k.job_id === job.id)) { await askKit(job, ''); asked = true; }
-  openFolder(job.id);
-  toast(asked ? `Folder made. Your resume and letter will be here ${nextCheck()}.` : 'Folder made');
+  openFolder(job.id); toast('Folder made');
 }
 async function askKit(job, request) {
   const r = await call('ask_kit', { p_job: job.id, p_request: request });
@@ -151,7 +149,7 @@ async function askKit(job, request) {
 function entry(job) {
   const list = IN[job.status], waited = job.status === 'applied' && job.applied_on ? daysSince(job.applied_on) : 0;
   const kit = S.kits.find((k) => k.job_id === job.id);
-  const state = kit?.status === 'asked' ? `Claude is writing this, ready ${nextCheck()}` : kit?.status === 'stuck' ? 'Claude needs the text of the ad' : S.docs.some((d) => d.job_id === job.id) ? 'Resume and letter are inside' : 'Nothing inside yet';
+  const state = kit?.status === 'asked' ? `Claude is writing this, ready ${nextCheck()}` : kit?.status === 'stuck' ? 'Claude needs the text of the ad' : S.docs.some((d) => d.job_id === job.id) ? 'Resume and letter are inside' : 'Not sent to Claude yet';
   const folder = job.started_on && h('button', { type: 'button', class: 'folder', onclick: () => openFolder(job.id) }, folderName(job), h('span', { class: 'soft' }, state));
   return h('article', { class: 'job' }, h('h3', {}, job.title), facts(job),
     list === 'board' ? about(job) : fold(`about${job.id}`, 'About this job', about(job), job.description || job.why || job.concern),
@@ -233,7 +231,10 @@ function folderView(job) {
   const kit = S.kits.find((k) => k.job_id === job.id), asked = kit?.status === 'asked';
   const has = S.docs.some((d) => d.job_id === job.id);
   const ad = area(`ad${job.id}`, { value: job.description, rows: 6, label: 'Text of the ad', placeholder: 'Paste the ad here' });
-  const want = area(`ask${job.id}`, { rows: 3, id: `ask${job.id}`, placeholder: 'For example: make the letter shorter and mention my ordering work' });
+  const want = area(`ask${job.id}`, { rows: 3, id: `ask${job.id}`, placeholder: has ? 'For example: make the letter shorter and mention my ordering work' : 'For example: I know someone who works there' });
+  const send = (label, cls) => btn(label, async () => {
+    if (has && !want.value.trim()) throw new Error('Say what should change first.');
+    await askKit(job, want.value); setDraft(`ask${job.id}`, null); render(); scrollTo(0, 0); toast(`Sent. It will be here ${nextCheck()}.`); }, cls);
   const note = area(`note${job.id}`, { value: job.note, rows: 3, label: 'Your notes', placeholder: 'Names, dates, next step' });
   return [
     back(LISTS[IN[job.status]]),
@@ -244,17 +245,17 @@ function folderView(job) {
     kit?.status === 'stuck' && h('blockquote', { class: 'warn' }, kit.notes || 'Claude could not open this ad. Paste its text under "The ad", then ask for drafts again.'),
     !S.materials.cv && h('blockquote', { class: 'warn' }, 'Add your resume in Setup first. Every tailored one starts from it.'),
     kit?.verdict && h('blockquote', { class: 'verdict' }, kit.verdict.split('\n').filter(Boolean).map(verdictLine)),
+    S.materials.cv && !has && !asked && h('div', { class: 'ask' }, h('label', { for: `ask${job.id}` }, 'Anything Claude should know before writing?'),
+      h('p', { class: 'soft' }, 'You can leave this blank. Claude writes your resume, letter and form answers for this job after you submit.'), want, h('div', { class: 'row' }, send('Submit when ready', 'main'))),
     h('div', { class: 'files' },
       Object.keys(DOCS).map((k) => docFile(job, k)),
-      kit?.status !== 'stuck' && (ui.open[`kn${job.id}`] ??= true, true) && fold(`kn${job.id}`, 'Check before you send', paper(kit?.notes || ''), kit?.notes),
+      kit?.status !== 'stuck' && (ui.open[`kn${job.id}`] ??= true, true) && fold(`kn${job.id}`, 'Check before you send', paper(kit?.notes || ''), !!kit?.notes),
       fold(`ad-${job.id}`, 'The ad', [about(job), h('h4', {}, 'Paste the full ad if Claude could not open it'), ad, h('div', { class: 'row' }, btn('Save the ad', async () => {
         await call('set_ad', { p_job: job.id, p_text: ad.value }); job.description = ad.value; setDraft(`ad${job.id}`, null); render(); toast('Saved'); }))]),
       fold(`note${job.id}`, job.note ? 'Your notes' : 'Your notes (empty)', [note, h('div', { class: 'row' }, btn('Save notes', async () => {
         await call('set_note', { p_job: job.id, p_note: note.value }); job.note = note.value; setDraft(`note${job.id}`, null); render(); toast('Saved'); }))])),
-    S.materials.cv && h('div', { class: 'ask' }, h('label', { for: `ask${job.id}` }, has ? 'Ask Claude for a new draft. What should change?' : 'Anything Claude should know before writing?'), want,
-      h('div', { class: 'row' }, btn(asked ? 'Update the request' : has ? 'Ask for a new draft' : 'Write my resume and letter', async () => {
-        if (has && !want.value.trim()) throw new Error('Say what should change first.');
-        await askKit(job, want.value); setDraft(`ask${job.id}`, null); render(); toast(`Asked. It will be here ${nextCheck()}.`); }, has ? '' : 'main')))];
+    S.materials.cv && has && h('div', { class: 'ask' }, h('label', { for: `ask${job.id}` }, 'Ask Claude for a new draft. What should change?'), want,
+      h('div', { class: 'row' }, send(asked ? 'Update the request' : 'Ask for a new draft', '')))];
 }
 
 // "Biggest gap: ..." reads faster with its label in bold.
@@ -266,19 +267,66 @@ function verdictLine(line) {
 
 function docFile(job, kind) {
   const d = S.docs.find((x) => x.job_id === job.id && x.kind === kind), key = `doc-${job.id}-${kind}`;
+  if (!d) return null;
   const save = async (body, note) => { await call('save_doc', { p_job: job.id, p_kind: kind, p_body: body, p_note: note }); await refresh(); render(); };
-  const name = `${S.person.name}-${kind === 'resume' ? 'resume' : 'cover-letter'}-${job.company || job.title}`.replace(/[^\p{L}\p{N}-]+/gu, '-').replace(/-+$/, '') + '.docx';
-  const old = S.drafts.filter((x) => x.job_id === job.id && x.kind === kind).slice(1);
-  return fold(key, DOCS[kind] + (d ? '' : ' (empty)'), ui.edit[key] || !d
-    ? editor(key, { value: d?.body, label: DOCS[kind], save: (t) => save(t, 'Edited by you'), cancel: !!d })
-    : [h('p', { class: 'soft' }, `${d.source === 'claude' ? 'Written by Claude' : 'Your draft'}, ${when(d.created_at)}`), paper(d.body),
-      h('div', { class: 'row' }, btn('Edit', () => { ui.edit[key] = true; render(); }), btn('Copy', () => copy(plain(d.body))), kind !== 'form_answers' && btn('Word file', () => download(wordFile(d.body), name))),
-      history_(`${key}-old`, old, async (v) => save((await call('get_doc', { p_id: v.id })).body, `Brought back from ${day(v.created_at)}`))]);
+  const old = S.drafts.filter((x) => x.job_id === job.id && x.kind === kind).slice(1), older = history_(`${key}-old`, old, async (v) => save((await call('get_doc', { p_id: v.id })).body, `Brought back from ${day(v.created_at)}`));
+  const by = h('p', { class: 'soft' }, `${d.source === 'claude' ? 'Written by Claude' : 'Your version'}, ${when(d.created_at)}`);
+  if (kind === 'form_answers') return fold(key, DOCS[kind], ui.edit[key] ? editor(key, { value: d.body, label: DOCS[kind], save: (t) => save(t, 'Edited by you'), cancel: true })
+    : [by, paper(d.body), h('div', { class: 'row' }, btn('Copy', () => copy(plain(d.body))), btn('Edit', () => { ui.edit[key] = true; render(); })), older]);
+  const base = baseFile(kind, job.id), byHand = kind === 'resume' && base && !isWord(base);
+  return fold(key, DOCS[kind], [by,
+    byHand && (ui.open[`${key}-ch`] ??= true, handChanges(d.body, `${key}-ch`)),
+    h('div', { class: 'row' }, btn(byHand ? 'Plain Word file' : 'Download Word file', () => saveWord(kind, d.body, job), byHand ? '' : 'main'), kind === 'cover_letter' && btn('Copy', () => copy(plain(d.body))),
+      uploader(kind, 'Upload my own version', { job })),
+    base && isWord(base) && h('p', { class: 'soft' }, `Uses the formatting of ${shown(base.name)}.`),
+    kind === 'resume' ? [!byHand && changeList(`${key}-ch`, 'What changed from your master resume', changes(S.materials.cv?.body || '', d.body)), fold(`${key}-read`, 'Read it here', paper(d.body))] : paper(d.body),
+    older]);
+}
+
+// ---------- the person's own files ----------
+
+const KIND = { resume: 'cv', cover_letter: 'cover_letter' };
+const JOBFILE = /^job(\d+)-(resume|cover_letter)__/;
+const shown = (name) => name.replace(JOBFILE, ''), isWord = (f) => /\.docx$/i.test(f.name);
+const newest = (list) => list.reduce((a, b) => (!a || b.id > a.id ? b : a), null);
+const jobFile = (kind, id) => newest(S.files.filter((f) => { const m = f.name.match(JOBFILE); return m && m[2] === kind && Number(m[1]) === id; }));
+const masterFile = (kind) => newest(S.files.filter((f) => f.kind === KIND[kind] && !JOBFILE.test(f.name)));
+const baseFile = (kind, id) => (id && jobFile(kind, id)) || masterFile(kind);
+const got = {};
+async function fileBlob(f) { const r = (got[f.id] ??= await call('get_file', { p_id: f.id })); return fromBase64(r.data, r.mime); }
+
+// Puts the wording into the person's own Word file. With no Word file, makes a plain one.
+async function saveWord(kind, body, job) {
+  const base = baseFile(kind, job?.id), dash = (t) => t.replace(/[^\p{L}\p{N}-]+/gu, '-').replace(/^-+|-+$/g, '');
+  const name = [S.person.name, kind === 'resume' ? 'resume' : 'cover-letter', job && (job.company || job.title)].filter(Boolean).map(dash).join('-') + '.docx';
+  if (base && isWord(base)) {
+    try { return download(await filledWordFile(await fileBlob(base), body), name); }
+    catch { toast('Your Word file could not be filled in, so this is a plain version.'); }
+  }
+  const look = masterFile('resume'); let font;
+  try { if (look && isWord(look)) font = await fontOf(await (await fileBlob(look)).arrayBuffer()); } catch { /* the plain font is fine */ }
+  download(wordFile(body, font || undefined), name);
+}
+
+const change = (c, tap) => h('li', {}, c.before && h('p', {}, h('span', { class: 'soft' }, 'Now: '), c.before),
+  c.before !== c.after && h('p', {}, h('strong', {}, !c.before ? 'Add: ' : c.after ? 'Change to: ' : 'Take this line out.'), c.after), (!c.before || c.moved) && c.under && h('p', { class: 'soft' }, `${c.moved ? 'Move it' : 'Put it'} under "${c.under.length > 60 ? c.under.slice(0, 57).trimEnd() + '…' : c.under}"`),
+  tap && c.after && btn('Copy', () => copy(c.after)));
+const changeList = (key, title, list, tap) => (list.length ? fold(key, [title, count(list.length)], h('ul', { class: 'changes' }, list.map((c) => change(c, tap)))) : null);
+
+// A PDF or InDesign file can't be filled in here, so list what to change by hand.
+let uploaded = {};
+function handChanges(body, key) {
+  const v = S.versions.find((x) => x.kind === 'cv' && /^From /.test(x.note || '')); if (!v) return null;
+  if (uploaded.id !== v.id) { uploaded = { id: v.id }; call('get_version', { p_id: v.id }).then((r) => { uploaded.body = r.body; render(); }).catch(() => {}); }
+  if (!uploaded.body) return null;
+  const list = changes(uploaded.body, body);
+  if (!list.length) return h('p', { class: 'soft' }, 'Nothing to change in your own file.');
+  return [h('p', {}, `Claude can't change ${shown(masterFile('resume').name)} itself. Make these changes in InDesign, or wherever you made it.`), changeList(key, 'Changes to make', list, true)];
 }
 
 // Edit, save as a new draft, or cancel. What is typed stays on the phone until saved.
 function editor(key, { value = '', label, save, cancel }) {
-  const t = area(key, { value, rows: 10, label, placeholder: 'Paste or type here' });
+  const t = area(key, { value, rows: 10, label, placeholder: 'Type here' });
   return [t, h('div', { class: 'row' }, btn('Save as a new draft', async () => {
     if (!t.value.trim()) throw new Error('There is nothing to save yet.');
     ui.edit[key] = false; try { await save(t.value.trim()); } catch (e) { ui.edit[key] = true; throw e; }
@@ -308,26 +356,32 @@ function paper(text, limit) {
 
 // ---------- resume and profile: a master copy with a workshop under it ----------
 
-const KINDS = { cv: 'Your resume', profile: 'Your profile', cover_letter: 'Cover letter', other: 'Certificates, references and other notes' };
+const KINDS = { cv: 'Your master resume', profile: 'Your profile', cover_letter: 'Your master cover letter' };
 const NO_CV = "I don't have a resume yet. Please ask me questions and build one with me.";
 
-function uploader(kind, label, cls) {
-  const input = h('input', { type: 'file', class: 'hidden', tabindex: '-1', 'aria-hidden': 'true', accept: '.pdf,.docx,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain' });
-  const b = btn(label, () => input.click(), cls);
-  input.addEventListener('change', async () => {
-    const f = input.files[0]; if (!f) return;
+// A button, or a box to drop a file on, that takes a Word file or a PDF.
+function uploader(kind, label, { job, big, hint } = {}) {
+  const input = h('input', { type: 'file', class: 'hidden', tabindex: '-1', 'aria-hidden': 'true', accept: '.docx,.pdf,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain' });
+  const b = h('button', { type: 'button', class: big ? 'drop' : 'btn', onclick: () => input.click() }, big ? [h('strong', {}, label), h('span', { class: 'soft' }, hint || 'Word or PDF')] : label);
+  const take = async (f) => {
+    if (!f || b.getAttribute('aria-busy')) return;
     b.setAttribute('aria-busy', 'true');
     try {
-      if (f.size > 4e6) throw new Error('That file is over 4 MB. Try a smaller copy, or paste the text.');
+      if (f.size > 4e6) throw new Error('That file is over 4 MB. Try a smaller copy.');
       const text = await readText(f);
-      if (text.length < 40) throw new Error('No text could be read from that file. It may be a scan. Paste the text instead.');
+      if (text.length < 40) throw new Error('No text could be read from that file. It may be a picture or a scan. Try the Word file, or a PDF saved from the program you made it in.');
       if (text.length > 60000) throw new Error('That file is too long for this page.');
-      await call('save_material', { p_kind: kind, p_body: text, p_note: `From ${f.name}` });
-      await call('save_file', { p_kind: kind, p_name: f.name.slice(0, 200), p_mime: f.type || 'application/octet-stream', p_data: await toBase64(f) });
-      setDraft(`mat-${kind}`, null); await refresh(); ui.edit[`mat-${kind}`] = false; ui.open[`all-${kind}`] = true; render();
-      toast('Added. Check that the text came through right.');
+      const before = job && jobFile(kind, job.id), note = `From ${f.name}`.slice(0, 200);
+      await call('save_file', { p_kind: job ? 'other' : kind, p_name: ((job ? `job${job.id}-${kind}__` : '') + f.name).slice(-200), p_mime: f.type || 'application/octet-stream', p_data: await toBase64(f) });
+      if (job) { await call('save_doc', { p_job: job.id, p_kind: kind, p_body: text, p_note: note }); if (before) await call('delete_file', { p_id: before.id }); }
+      else await call('save_material', { p_kind: kind, p_body: text, p_note: note });
+      await refresh(); render(); toast('Added');
     } catch (e) { fail(e); } finally { b.removeAttribute('aria-busy'); input.value = ''; }
-  });
+  };
+  input.addEventListener('change', () => take(input.files[0]));
+  b.addEventListener('dragover', (e) => { e.preventDefault(); b.classList.add('over'); });
+  b.addEventListener('dragleave', () => b.classList.remove('over'));
+  b.addEventListener('drop', (e) => { e.preventDefault(); b.classList.remove('over'); take(e.dataTransfer.files[0]); });
   return [b, input];
 }
 
@@ -340,24 +394,41 @@ function master(kind) {
   const m = S.materials[kind], all = `all-${kind}`, long = m.body.split('\n').length > 10;
   return [h('p', { class: 'soft' }, `Saved ${when(m.created_at)}`), paper(m.body, ui.open[all] ? 0 : 10),
     long && h('button', { type: 'button', class: 'link', onclick: () => { ui.open[all] = !ui.open[all]; render(); } }, ui.open[all] ? 'Show less' : 'Show all of it'),
-    h('div', { class: 'row' }, btn('Edit', () => { ui.edit[`mat-${kind}`] = true; render(); }), btn('Copy', () => copy(plain(m.body))),
-      kind === 'cv' && btn('Word file', () => download(wordFile(m.body), `${S.person.name.replace(/[^\p{L}\p{N}]+/gu, '-')}-resume.docx`)),
-      kind === 'cv' && uploader('cv', 'Replace with a file')),
+    h('div', { class: 'row' }, btn('Edit', () => { ui.edit[`mat-${kind}`] = true; render(); }), btn('Copy', () => copy(plain(m.body)))),
     materialHistory(kind)];
 }
 
-// Anything waiting for an answer goes above the text it is about.
+const howTo = () => fold('howto', 'Using Google Docs or InDesign?', [
+  h('p', {}, h('strong', {}, 'Google Docs. '), 'On a computer: File, Download, Microsoft Word. In the phone app: the three dots, Share and export, Save as Word. Upload that file here. The Word files you get back open in Google Docs too.'),
+  h('p', {}, h('strong', {}, 'InDesign. '), 'Export a PDF and upload it here. Claude can read it but not change it, so for each job you get a list of what to change in your InDesign file, with a Copy button for each line.')]);
+
+// The master copy of a resume or cover letter: one file they can take out, replace or go back on.
+function masterFileBox(doc) {
+  const kind = KIND[doc], m = S.materials[kind], f = masterFile(doc), word = !f || isWord(f);
+  if (!m) return [uploader(kind, 'Choose your file', { big: true }), howTo()];
+  return [h('div', { class: 'filebox' }, h('strong', {}, f ? shown(f.name) : doc === 'resume' ? 'Resume' : 'Cover letter'),
+      h('span', { class: 'soft' }, `${!f ? 'Written here with Claude' : word ? 'Word file' : 'PDF'}, last changed ${when(m.created_at)}`)),
+    h('div', { class: 'row' }, btn(word ? 'Download Word file' : 'Download', async () => (word ? saveWord(doc, m.body) : download(await fileBlob(f), shown(f.name)))), uploader(kind, f ? 'Replace it' : 'Upload a file')),
+    h('p', { class: 'soft' }, !f || word ? 'To change it yourself, download it, edit it in Word or Google Docs, and upload it with Replace it.' : 'To change it yourself, edit your own file, export a new PDF, and upload it with Replace it.'),
+    doc === 'resume' && !word && handChanges(m.body, 'hand'),
+    h('div', { class: 'files' }, fold(`read-${kind}`, 'Read it here', paper(m.body)), materialHistory(kind), howTo())];
+}
+
 const waiting = (t) => openQuestions(t).length + openEdits(t).length;
+// Anything waiting for an answer goes above the text it is about.
 const withWorkshop = (topic, text) => (waiting(topic) ? [workshop(topic), text] : [text, workshop(topic)]);
 
 function cvView() {
   const cv = S.materials.cv, asked = S.workshop.some((w) => w.author === 'person' && w.body === NO_CV);
-  return withWorkshop('cv', h('section', {}, h('h2', {}, KINDS.cv),
-    ui.edit['mat-cv'] ? materialEditor('cv') : cv ? master('cv') : [
-      h('p', {}, 'Every tailored resume starts from this one. A PDF, a Word file or pasted text all work.'),
-      h('div', { class: 'row' }, uploader('cv', 'Upload a file', 'main'), btn('Paste or type it', () => { ui.edit['mat-cv'] = true; render(); })),
-      asked ? h('blockquote', {}, `Claude will send questions here ${nextCheck()}, and build your resume from the answers.`)
-        : h('div', { class: 'row' }, btn("I don't have one, ask me questions", async () => { await call('say', { p_body: NO_CV, p_topic: 'cv' }); await refresh(); render(); }))]));
+  return [h('section', {}, h('h2', {}, KINDS.cv), !cv && h('p', {}, 'Claude starts from this file for every job, and keeps its formatting.'), masterFileBox('resume'),
+    !cv && (asked ? h('blockquote', {}, `Claude will send questions here ${nextCheck()}, and build your resume from the answers.`)
+      : h('div', { class: 'row' }, btn("I don't have one, ask me questions", async () => { await call('say', { p_body: NO_CV, p_topic: 'cv' }); await refresh(); render(); })))),
+    (cv || said('cv').length > 0) && workshop('cv')];
+}
+
+function letterView() {
+  return [h('section', {}, h('h2', {}, KINDS.cover_letter), !S.materials.cover_letter && h('p', {}, 'Optional. If you have a letter you like, Claude follows its style and formatting. If not, it writes one in the same font as your resume.'), masterFileBox('cover_letter')),
+    S.materials.cover_letter && h('section', {}, sayBox('ask', 'Ask for a change to your master cover letter', 'For example: make the opening plainer', 'About my master cover letter: '))];
 }
 
 function profileView() {
@@ -370,9 +441,8 @@ function profileView() {
 
 const answersView = () => [h('p', {}, S.answers?.finished_at ? 'Change anything here and Claude updates your profile to match.' : 'Answer what you can and leave the rest blank. What you type stays on this phone until you save.'), setup()];
 
-const filesView = () => [h('p', {}, 'Claude can use these when it writes for you.'), h('div', { class: 'files' },
-  ['cover_letter', 'other'].map((k) => fold(`mat-${k}`, KINDS[k] + (S.materials[k] ? '' : ' (empty)'), [materialEditor(k), h('div', { class: 'row' }, uploader(k, 'Upload a file')), materialHistory(k)])),
-  fold('files', `Files you uploaded (${S.files.length})`, S.files.map(fileRow), S.files.length > 0))];
+const filesView = () => [h('p', {}, 'Certificates, references, old cover letters. Claude can use these when it writes for you.'), uploader('other', 'Choose a file', { big: true }),
+  S.files.length > 0 && h('section', {}, h('h2', {}, 'Everything you uploaded', count(S.files.length)), S.files.map(fileRow))];
 
 const phoneView = () => [
   h('p', {}, h('strong', {}, 'iPhone. '), 'Open this page in Safari, tap Share, then Add to Home Screen.'),
@@ -383,10 +453,11 @@ const phoneView = () => [
 // ---------- setup: everything that is set once and changed now and then ----------
 
 const PAGES = {
-  cv: ['Resume', cvView, () => (S.materials.cv ? `Saved ${when(S.materials.cv.created_at)}` : 'Not added yet')],
+  cv: ['Resume', cvView, () => (S.materials.cv ? `Last changed ${when(S.materials.cv.created_at)}` : 'Not added yet')],
+  cover_letter: ['Cover letter', letterView, () => (S.materials.cover_letter ? `Last changed ${when(S.materials.cover_letter.created_at)}` : 'Optional')],
   profile: ['Job search profile', profileView, () => (S.materials.profile ? 'The jobs you are open to, and your limits' : 'Claude writes this from your answers')],
   answers: ['Setup questions', answersView, () => (S.answers?.finished_at ? `Answered ${when(S.answers.updated_at || S.answers.finished_at)}` : 'Not answered yet, about five minutes')],
-  files: ['Other files', filesView, () => 'A cover letter you like, certificates, references'],
+  files: ['Other files', filesView, () => 'Certificates, references'],
   phone: ['Keep this page on your phone', phoneView, () => 'Add it to your home screen'],
 };
 function toDo(topic) {
@@ -405,7 +476,7 @@ function fileRow(f) {
     if (!sure) { sure = true; del.textContent = 'Tap again to delete'; setTimeout(() => { sure = false; del.textContent = 'Delete'; }, 4000); return; }
     await call('delete_file', { p_id: f.id }); S.files = S.files.filter((x) => x !== f); render(); toast('Deleted');
   });
-  return h('div', { class: 'ask' }, h('p', {}, f.name, ' ', h('span', { class: 'soft' }, day(f.created_at))),
+  return h('div', { class: 'ask' }, h('p', {}, shown(f.name), ' ', h('span', { class: 'soft' }, day(f.created_at))),
     h('div', { class: 'row' }, btn('Download', async () => { const r = await call('get_file', { p_id: f.id }); download(fromBase64(r.data, r.mime), r.name); }), del));
 }
 
@@ -424,12 +495,12 @@ function question(q) {
   return h('div', { class: 'ask' }, h('label', { for: key }, q.body), t, h('div', { class: 'row' }, btn('Save answer', send(() => t.value.trim()), 'main'), btn('Skip', send(() => '(skipped)'))));
 }
 
-function sayBox(topic, label, placeholder) {
-  const key = `say-${topic}`, t = area(key, { rows: 3, id: key, placeholder });
+function sayBox(topic, label, placeholder, about = '') {
+  const key = `say-${topic}${about && '-letter'}`, t = area(key, { rows: 3, id: key, placeholder });
   return h('div', { class: 'ask' }, h('label', { for: key }, label), t, h('div', { class: 'row' }, btn('Send to Claude', async () => {
     if (!t.value.trim()) throw new Error('Write something first.');
-    await call('say', { p_body: t.value.trim(), p_topic: topic }); setDraft(key, null); await refresh(); render(); toast(`Sent. Claude answers ${nextCheck()}.`);
-  }, topic === 'ask' ? 'main' : '')));
+    await call('say', { p_body: about + t.value.trim(), p_topic: topic }); setDraft(key, null); await refresh(); render(); toast(`Sent. Claude answers ${nextCheck()}.`);
+  }, topic === 'ask' && !about ? 'main' : '')));
 }
 
 const lines = (list) => list.map((w) => h('p', { class: `line ${w.author}` }, h('strong', {}, w.author === 'claude' ? 'Claude' : 'You'), ' ', h('span', { class: 'soft' }, when(w.created_at)), h('br'), w.body));
