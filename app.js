@@ -8,7 +8,7 @@ const toastBox = document.getElementById('toast');
 const demo = new URLSearchParams(location.search).has('demo');
 
 let call, S;
-const ui = { tab: 'jobs', filter: null, open: {}, cvMode: 'view' };
+const ui = { tab: 'jobs', list: 'board', folder: null, open: {}, edit: {} };
 
 // ---------- small helpers ----------
 
@@ -23,21 +23,6 @@ function h(tag, props = {}, ...kids) {
   }
   for (const kid of kids.flat(5)) if (kid !== null && kid !== undefined && kid !== false) el.append(kid);
   return el;
-}
-
-const ICONS = {
-  jobs: 'M4 8h16v11H4zM9 8V5h6v3M4 13h16',
-  tracker: 'M5 6l1.5 1.5L9 5M5 12l1.5 1.5L9 11M5 18l1.5 1.5L9 17M12 6.5h8M12 12.5h8M12 18.5h8',
-  cv: 'M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6',
-  setup: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4',
-};
-function icon(name) {
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns, 'svg');
-  svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true');
-  const p = document.createElementNS(ns, 'path');
-  p.setAttribute('d', ICONS[name]); svg.append(p);
-  return svg;
 }
 
 let toastTimer;
@@ -74,6 +59,17 @@ function when(d) {
 const daysSince = (d) => Math.floor((Date.now() - new Date(d.length === 10 ? d + 'T12:00' : d)) / 864e5);
 const safeUrl = (u) => (/^https?:\/\//i.test(u || '') ? u : null);
 
+// When Claude next reads this page. Must match the scheduled check, in Central time.
+const CHECKS = [[7, 12], [12, 12], [16, 12], [20, 12]];
+function nextCheck() {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', hour: 'numeric', minute: 'numeric', hourCycle: 'h23' }).formatToParts(new Date()).map((x) => [x.type, Number(x.value)]));
+  const now = p.hour * 60 + p.minute, all = CHECKS.map(([a, b]) => a * 60 + b);
+  const wait = (all.find((m) => m > now) ?? all[0] + 1440) - now;
+  const t = new Date(Math.ceil((Date.now() + (wait + 10) * 6e4) / 9e5) * 9e5); // checks take a few minutes
+  const time = t.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  return t.toDateString() === new Date().toDateString() ? `around ${time}` : `tomorrow around ${time}`;
+}
+
 async function copy(text) {
   try { await navigator.clipboard.writeText(text); toast('Copied'); }
   catch { toast('Copying is blocked here. Press and hold the text to copy it.'); }
@@ -98,12 +94,16 @@ async function refresh() {
   const [all, search] = await Promise.all([call('load'), call('last_search').catch(() => null)]);
   S = { ...all, search };
 }
-function go(tab) { ui.tab = tab; render(); scrollTo(0, 0); }
+function go(tab) { if (ui.folder) history.replaceState(null, ''); ui.tab = tab; ui.folder = null; render(); scrollTo(0, 0); }
+function openFolder(id) { ui.folder = id; ui.tab = 'jobs'; history.pushState({ folder: id }, ''); render(); scrollTo(0, 0); }
+addEventListener('popstate', (e) => { if (!S) return; ui.folder = e.state?.folder ?? null; render(); });
 
 // ---------- jobs ----------
 
-const STATUS = { saved: 'Saved', applied: 'Applied', interview: 'Interview', closed: 'Closed' };
-const TOLD = { saved: 'Saved to your tracker', applied: 'Marked as applied', interview: 'Moved to Interview', closed: 'Closed', dismissed: "Hidden. It won't come back.", new: 'Put back' };
+const LISTS = { board: 'Board', todo: 'To do', done: 'Done', archived: 'Archived' };
+const IN = { new: 'board', saved: 'todo', applied: 'done', interview: 'done', closed: 'done', dismissed: 'archived' };
+const TOLD = { saved: 'Moved to To do', applied: 'Marked as applied. It is in Done.', interview: 'Marked as interview', closed: 'Marked as ended', dismissed: "Archived. It won't be suggested again.", new: 'Back on the board' };
+const folderName = (job) => [job.title, job.company, new Date(job.started_on + 'T12:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })].filter(Boolean).join(', ');
 
 async function setStatus(job, status, quiet) {
   const old = job.status;
@@ -112,46 +112,82 @@ async function setStatus(job, status, quiet) {
   toast(TOLD[status], quiet ? null : () => setStatus(job, old, true).catch(fail));
 }
 
-function jobFacts(job) {
-  return [
-    h('h3', {}, job.title),
-    h('p', { class: 'where' }, [job.company, job.location].filter(Boolean).join(', ')),
-    (job.pay || job.posted_on) && h('p', { class: 'facts' }, job.pay && h('strong', {}, job.pay), job.pay && job.posted_on && ' ', job.posted_on && h('span', {}, `Posted ${day(job.posted_on)}`)),
-  ];
+const fact = (name, value) => h('li', {}, h('span', { class: 'soft' }, `${name}: `), value);
+function facts(job) {
+  return h('ul', { class: 'facts' },
+    job.company && fact('Company', h('strong', {}, job.company)),
+    fact('Location', job.location || 'Not listed'),
+    fact('Pay', job.pay || 'Not listed'),
+    job.posted_on && fact('Posted', day(job.posted_on)),
+    job.applied_on && fact('Applied', day(job.applied_on)));
 }
-function reasons(job) {
+function about(job) {
+  const long = job.description.length > 420, all = ui.open[`d${job.id}`];
   return [
-    job.why && h('div', { class: 'reason' }, h('h4', {}, 'Why it fits'), h('p', {}, job.why)),
-    job.concern && h('div', { class: 'reason concern' }, h('h4', {}, 'Check first'), h('p', {}, job.concern)),
-  ];
+    job.description && h('p', { class: 'pre' }, long && !all ? job.description.slice(0, 380).trimEnd() + '…' : job.description),
+    long && h('button', { type: 'button', class: 'link', onclick: () => { ui.open[`d${job.id}`] = !all; render(); } }, all ? 'Show less' : 'Show more'),
+    job.why && h('blockquote', {}, h('strong', {}, 'Why it fits. '), job.why),
+    job.concern && h('blockquote', { class: 'warn' }, h('strong', {}, 'Check first. '), job.concern)];
 }
-const viewLink = (job) => safeUrl(job.url) && h('a', { class: 'btn', href: safeUrl(job.url), target: '_blank', rel: 'noopener noreferrer' }, 'View posting');
+const adLink = (job) => safeUrl(job.url) && h('a', { class: 'btn', href: safeUrl(job.url), target: '_blank', rel: 'noopener noreferrer' }, 'Open the ad');
 
-function newJob(job) {
-  return h('article', { class: 'card job' }, jobFacts(job), reasons(job),
-    h('div', { class: 'row' }, viewLink(job)),
-    h('div', { class: 'row three' },
-      btn('Save', () => setStatus(job, 'saved'), 'main'),
-      btn('I applied', () => setStatus(job, 'applied')),
-      btn('Not for me', () => setStatus(job, 'dismissed'))));
+async function start(job) {
+  Object.assign(job, await call('start', { p_job: job.id }));
+  let asked = false;
+  if (S.materials.cv && !S.kits.some((k) => k.job_id === job.id)) { await askKit(job, ''); asked = true; }
+  openFolder(job.id);
+  toast(asked ? `Folder made. Your resume and letter will be here ${nextCheck()}.` : 'Folder made');
+}
+async function askKit(job, request) {
+  const r = await call('ask_kit', { p_job: job.id, p_request: request });
+  const k = S.kits.find((x) => x.job_id === job.id);
+  S.kits = S.kits.filter((x) => x.job_id !== job.id).concat({ ...k, ...r, job_id: job.id });
+}
+
+function entry(job) {
+  const list = IN[job.status], waited = job.status === 'applied' && job.applied_on ? daysSince(job.applied_on) : 0;
+  const kit = S.kits.find((k) => k.job_id === job.id);
+  const folder = job.started_on && h('button', { type: 'button', class: 'folder', onclick: () => openFolder(job.id) }, folderName(job),
+    kit?.status === 'asked' && h('span', { class: 'soft' }, `Claude is writing this, ready ${nextCheck()}`));
+  return h('article', { class: 'job' }, h('h3', {}, job.title), facts(job),
+    list === 'board' ? about(job) : fold(`about${job.id}`, 'About this job', about(job), job.description || job.why || job.concern),
+    folder,
+    waited >= 7 && h('blockquote', { class: 'warn' }, `It has been ${waited} days. A short follow-up is reasonable now.`),
+    list === 'done' && outcome(job),
+    h('div', { class: 'row' },
+      list === 'board' && btn('Accept', () => setStatus(job, 'saved'), 'main'),
+      list === 'todo' && !job.started_on && btn('Start', () => start(job), 'main'),
+      list === 'todo' && btn('I applied', () => setStatus(job, 'applied'), job.started_on ? 'main' : ''),
+      list === 'archived' && btn('Put back', () => setStatus(job, job.started_on ? 'saved' : 'new')),
+      (list === 'board' || list === 'todo') && btn('Archive', () => setStatus(job, 'dismissed')),
+      adLink(job)));
+}
+function outcome(job) {
+  const pick = h('select', { id: `st${job.id}`, onchange: () => setStatus(job, pick.value).catch(fail) },
+    [['applied', 'Applied'], ['interview', 'Interview'], ['closed', 'Ended'], ['saved', 'Move back to To do'], ['dismissed', 'Archive']].map(([v, l]) => h('option', { value: v }, l)));
+  pick.value = job.status;
+  return h('label', { class: 'inline', for: `st${job.id}` }, 'Status', pick);
 }
 
 function jobsView() {
-  const fresh = S.jobs.filter((j) => j.status === 'new').sort((a, b) => b.id - a.id);
-  const week = fresh.filter((j) => daysSince(j.added_at) < 7).reverse();
-  const older = fresh.filter((j) => daysSince(j.added_at) >= 7).reverse();
-  const done = S.answers?.finished_at, cv = S.materials.cv;
-  const steps = (!done || !cv) && h('section', { class: 'card start' },
-    h('h2', {}, done || cv ? 'One thing left' : 'Two things to do first'),
-    !done && h('div', { class: 'step' }, h('div', {}, h('strong', {}, 'Say what you want'), h('p', {}, 'About five minutes. You can stop and come back.')), btn('Start', () => go('setup'), 'main')),
-    !cv && h('div', { class: 'step' }, h('div', {}, h('strong', {}, 'Add your CV'), h('p', {}, 'Upload it, paste it, or build one from questions.')), btn('Add', () => go('cv'), done ? 'main' : '')));
-  return [steps,
-    week.length > 0 && [h('h2', {}, `New this week (${week.length})`), week.map(newJob)],
-    older.length > 0 && [h('h2', {}, 'Still waiting from earlier'), older.map(newJob)],
-    !fresh.length && done && h('section', { class: 'card quiet' },
-      h('h2', {}, S.person.last_search_at ? 'Nothing new right now' : 'Your first list is on its way'),
-      h('p', {}, S.person.last_search_at ? 'The next list comes Monday morning.' : 'Claude reads your answers at its next check and adds jobs here. After that, a new list comes every Monday morning.')),
-    coverage(),
+  if (ui.folder) { const job = S.jobs.find((j) => j.id === ui.folder); if (job?.started_on) return folderView(job); ui.folder = null; }
+  const by = (k) => S.jobs.filter((j) => IN[j.status] === k).sort((a, b) => (k === 'board' ? a.id - b.id : new Date(b.status_at) - new Date(a.status_at)));
+  const list = by(ui.list), done = S.answers?.finished_at, cv = S.materials.cv;
+  const week = list.filter((j) => daysSince(j.added_at) < 7), older = list.filter((j) => daysSince(j.added_at) >= 7);
+  const empty = {
+    board: !done ? null : S.person.last_search_at ? 'Nothing new right now. The next jobs come Monday morning.' : `Your first jobs will be here ${nextCheck()}. After that, new ones come every Monday morning.`,
+    todo: 'Jobs you accept go here. Tap Start on one and it gets its own folder, with a resume and letter written for it.',
+    done: 'Jobs you applied to go here.', archived: 'Jobs you archive go here. They are never suggested again.' }[ui.list];
+  return [
+    (!done || !cv) && h('section', { class: 'start' }, h('h2', {}, done || cv ? 'One thing left' : 'Two things to do first'),
+      h('ul', { class: 'steps' },
+        !done && h('li', {}, h('span', {}, 'Say what you want. About five minutes.'), btn('Start', () => go('profile'), 'main')),
+        !cv && h('li', {}, h('span', {}, 'Add your resume, or build one from questions.'), btn('Add', () => go('cv'), done ? 'main' : '')))),
+    h('div', { class: 'tabs', role: 'group', 'aria-label': 'Show' }, Object.entries(LISTS).map(([k, label]) =>
+      h('button', { type: 'button', 'aria-pressed': String(ui.list === k), onclick: () => { ui.list = k; render(); } }, label, ' ', h('span', { class: 'count' }, String(by(k).length))))),
+    ui.list === 'board' && older.length > 0 ? [week.length > 0 && [h('h2', {}, 'New this week'), week.map(entry)], h('h2', {}, 'From earlier'), older.map(entry)] : list.map(entry),
+    !list.length && empty && h('p', { class: 'soft' }, empty),
+    ui.list === 'board' && [addJob(), coverage()],
   ];
 }
 
@@ -159,46 +195,14 @@ function jobsView() {
 function coverage() {
   const list = S.search?.sources; if (!Array.isArray(list) || !list.length) return null;
   const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0), total = list.reduce((a, x) => a + num(x.looked_at), 0);
-  return h('section', { class: 'card' }, fold('cover', 'Where Claude looked', [
-    h('p', {}, `${total} ${total === 1 ? 'posting' : 'postings'} checked on ${day(S.search.ran_at)}. Only the ones that fit your answers and still looked open were added.`),
-    h('ul', { class: 'sources' }, list.map((x) => h('li', {}, h('span', {}, String(x.name || '')), h('span', { class: 'where' }, x.problem ? String(x.problem) : `${num(x.looked_at)} checked, ${num(x.added)} added`)))),
-    h('p', { class: 'where' }, 'Found one somewhere else? Add it in the Tracker.')]));
-}
-
-// ---------- tracker ----------
-
-function trackerView() {
-  const by = (s) => S.jobs.filter((j) => j.status === s).sort((a, b) => new Date(b.status_at) - new Date(a.status_at));
-  ui.filter ||= ['interview', 'applied', 'saved', 'closed'].find((s) => by(s).length) || 'saved';
-  const list = by(ui.filter);
-  const empty = { saved: 'Jobs you save show up here.', applied: 'When you apply somewhere, tap "I applied" and it moves here.', interview: 'Interviews go here. Good luck.', closed: 'Jobs that ended go here.' };
-  return [
-    h('div', { class: 'tabs', role: 'group', 'aria-label': 'Show' }, Object.entries(STATUS).map(([k, label]) =>
-      h('button', { type: 'button', 'aria-pressed': String(ui.filter === k), onclick: () => { ui.filter = k; render(); } }, label, h('span', { class: 'count' }, String(by(k).length))))),
-    list.length ? list.map(trackedJob) : h('p', { class: 'empty' }, empty[ui.filter]),
-    addJob(),
-  ];
-}
-
-function trackedJob(job) {
-  const pick = h('select', { id: `st${job.id}`, onchange: () => { ui.filter = pick.value in STATUS ? pick.value : ui.filter; setStatus(job, pick.value).catch(fail); } },
-    Object.entries(STATUS).map(([k, l]) => h('option', { value: k }, l)), h('option', { value: 'dismissed' }, 'Hide it'));
-  pick.value = job.status;
-  const waited = job.status === 'applied' && job.applied_on ? daysSince(job.applied_on) : 0;
-  const note = area(`note${job.id}`, { value: job.note, rows: 2, label: 'Your notes', placeholder: 'Names, dates, next step' });
-  return h('article', { class: 'card job' }, jobFacts(job),
-    job.applied_on && h('p', { class: 'where' }, `Applied ${day(job.applied_on)}`),
-    waited >= 7 && h('p', { class: 'nudge' }, `It has been ${waited} days. A short follow-up is reasonable now.`),
-    h('div', { class: 'row' }, h('label', { class: 'pick', for: `st${job.id}` }, 'Status', pick), viewLink(job)),
-    kit(job),
-    fold(`why${job.id}`, 'Why it fits', reasons(job), job.why || job.concern),
-    fold(`note${job.id}`, job.note ? 'Your notes' : 'Add a note', [note, btn('Save note', async () => {
-      await call('set_note', { p_job: job.id, p_note: note.value }); job.note = note.value; setDraft(`note${job.id}`, null); toast('Note saved'); })]));
+  return fold('cover', 'Where Claude looked', [
+    h('p', {}, `${total} ${total === 1 ? 'posting' : 'postings'} checked on ${day(S.search.ran_at)}. Only the ones that fit you and still looked open were added.`),
+    h('ul', { class: 'list' }, list.map((x) => h('li', {}, `${x.name || ''}: ${num(x.looked_at)} checked, ${num(x.added)} added`, x.problem && h('div', { class: 'soft' }, String(x.problem)))))]);
 }
 
 function fold(key, title, body, show = true) {
   if (!show) return null;
-  const d = h('details', { open: !!ui.open[key], ontoggle: () => { ui.open[key] = d.open; } }, h('summary', {}, title), body);
+  const d = h('details', { open: !!ui.open[key], ontoggle: () => { ui.open[key] = d.open; } }, h('summary', {}, title), h('div', { class: 'in' }, body));
   return d;
 }
 
@@ -208,56 +212,91 @@ function addJob() {
     let link = url.value.trim();
     if (link && !/^https?:\/\//i.test(link)) link = 'https://' + link;
     await call('add_job', { p_title: title.value, p_company: company.value, p_url: link, p_status: status });
-    ui.open.add = false; ui.filter = status; await refresh(); render(); toast(TOLD[status]);
+    ui.open.add = false; ui.list = IN[status]; await refresh(); render(); toast(TOLD[status]);
   };
-  return h('section', { class: 'card' }, fold('add', 'Add a job you found yourself', [
+  return fold('add', 'Add a job you found yourself', [
     h('label', { for: 'aj-t' }, 'Job title', title), h('label', { for: 'aj-c' }, 'Company', company), h('label', { for: 'aj-u' }, 'Link, if you have it', url),
-    h('div', { class: 'row' }, btn('Save it', add('saved'), 'main'), btn('I already applied', add('applied')))]));
+    h('div', { class: 'row' }, btn('Add to To do', add('saved'), 'main'), btn('I already applied', add('applied')))]);
 }
 
-function kit(job) {
-  const k = S.kits.find((x) => x.job_id === job.id);
-  const ask = async () => {
-    const r = await call('ask_kit', { p_job: job.id });
-    S.kits = S.kits.filter((x) => x.job_id !== job.id).concat({ ...k, ...r, job_id: job.id }); render();
-    toast('Asked. It will be here after the next check.');
-  };
-  if (!k) {
-    if (job.status === 'closed') return null;
-    if (!S.materials.cv) return h('p', { class: 'where' }, 'Add your CV and Claude can write a resume and cover letter for this job.');
-    return h('div', { class: 'row' }, btn('Write my resume and letter', ask, job.status === 'saved' ? 'main' : ''));
-  }
-  if (k.status === 'asked') return h('p', { class: 'nudge calm' }, `Asked for ${when(k.asked_at)}. Your resume and letter will be here after Claude's next check.`);
-  if (k.status === 'stuck') return h('div', {}, h('p', { class: 'nudge' }, k.notes || 'Claude could not open this posting.'), btn('Ask again', ask));
-  const file = (what) => `${[S.person.name, job.company, what].filter(Boolean).join(' ').replace(/[^\p{L}\p{N} ]+/gu, '').trim().replace(/ +/g, '-')}.docx`;
-  const piece = (key, title, text, what) => text && fold(`${key}${job.id}`, title, [
-    h('div', { class: 'row' }, btn('Copy', () => copy(plain(text))), what && btn('Get Word file', () => download(wordFile(text), file(what)))),
-    paper(text)]);
-  return h('div', { class: 'kit' },
-    k.verdict && h('p', { class: 'verdict' }, k.verdict),
-    piece('res', 'Resume for this job', k.resume, 'resume'),
-    piece('cl', 'Cover letter', k.cover_letter, 'cover letter'),
-    piece('fa', 'Answers for the online form', k.form_answers),
-    k.notes && fold(`kn${job.id}`, 'Check before you send', h('p', { class: 'pre' }, k.notes)));
+// ---------- one job's folder ----------
+
+const DOCS = { resume: 'Resume', cover_letter: 'Cover letter', form_answers: 'Answers for the online form' };
+
+function folderView(job) {
+  const kit = S.kits.find((k) => k.job_id === job.id), asked = kit?.status === 'asked';
+  const has = S.docs.some((d) => d.job_id === job.id);
+  const ad = area(`ad${job.id}`, { value: job.description, rows: 6, label: 'Text of the ad', placeholder: 'Paste the ad here' });
+  const want = area(`ask${job.id}`, { rows: 3, id: `ask${job.id}`, placeholder: 'For example: make the letter shorter and mention my ordering work' });
+  const note = area(`note${job.id}`, { value: job.note, rows: 3, label: 'Your notes', placeholder: 'Names, dates, next step' });
+  return [
+    h('button', { type: 'button', class: 'link', onclick: () => history.back() }, `‹ ${LISTS[IN[job.status]]}`),
+    h('h2', {}, folderName(job)), facts(job),
+    h('div', { class: 'row' }, job.status === 'saved' && btn('I applied', () => setStatus(job, 'applied'), 'main'), adLink(job)),
+    IN[job.status] === 'done' && outcome(job),
+    asked && h('blockquote', {}, `Claude is working on this. New drafts will be here ${nextCheck()}.`),
+    kit?.status === 'stuck' && h('blockquote', { class: 'warn' }, kit.notes || 'Claude could not open this ad. Paste its text under "The ad", then ask for drafts again.'),
+    !S.materials.cv && h('blockquote', { class: 'warn' }, 'Add your resume in the Resume tab first. Every tailored one starts from it.'),
+    kit?.verdict && h('blockquote', { class: 'pre' }, kit.verdict),
+    h('div', { class: 'files' },
+      Object.keys(DOCS).map((k) => docFile(job, k)),
+      kit?.status !== 'stuck' && fold(`kn${job.id}`, 'Check before you send', paper(kit?.notes || ''), kit?.notes),
+      fold(`ad-${job.id}`, 'The ad', [about(job), h('h4', {}, 'Paste the full ad if Claude could not open it'), ad, h('div', { class: 'row' }, btn('Save the ad', async () => {
+        await call('set_ad', { p_job: job.id, p_text: ad.value }); job.description = ad.value; setDraft(`ad${job.id}`, null); render(); toast('Saved'); }))]),
+      fold(`note${job.id}`, job.note ? 'Your notes' : 'Your notes (empty)', [note, h('div', { class: 'row' }, btn('Save notes', async () => {
+        await call('set_note', { p_job: job.id, p_note: note.value }); job.note = note.value; setDraft(`note${job.id}`, null); render(); toast('Saved'); }))])),
+    S.materials.cv && h('div', { class: 'ask' }, h('label', { for: `ask${job.id}` }, has ? 'Ask Claude for a new draft. What should change?' : 'Anything Claude should know before writing?'), want,
+      h('div', { class: 'row' }, btn(asked ? 'Update the request' : has ? 'Ask for a new draft' : 'Write my resume and letter', async () => {
+        if (has && !want.value.trim()) throw new Error('Say what should change first.');
+        await askKit(job, want.value); setDraft(`ask${job.id}`, null); render(); toast(`Asked. It will be here ${nextCheck()}.`); }, has ? '' : 'main')))];
 }
 
-// Shows CV text with its headings and bullets, always as plain text nodes.
+function docFile(job, kind) {
+  const d = S.docs.find((x) => x.job_id === job.id && x.kind === kind), key = `doc-${job.id}-${kind}`;
+  const save = async (body, note) => { await call('save_doc', { p_job: job.id, p_kind: kind, p_body: body, p_note: note }); await refresh(); render(); };
+  const name = `${S.person.name}-${kind === 'resume' ? 'resume' : 'cover-letter'}-${job.company || job.title}`.replace(/[^\p{L}\p{N}-]+/gu, '-').replace(/-+$/, '') + '.docx';
+  const old = S.drafts.filter((x) => x.job_id === job.id && x.kind === kind).slice(1);
+  return fold(key, DOCS[kind] + (d ? '' : ' (empty)'), ui.edit[key] || !d
+    ? editor(key, { value: d?.body, label: DOCS[kind], save: (t) => save(t, 'Edited by you'), cancel: !!d })
+    : [h('p', { class: 'soft' }, `${d.source === 'claude' ? 'Written by Claude' : 'Your draft'}, ${when(d.created_at)}`), paper(d.body),
+      h('div', { class: 'row' }, btn('Edit', () => { ui.edit[key] = true; render(); }), btn('Copy', () => copy(plain(d.body))), kind !== 'form_answers' && btn('Word file', () => download(wordFile(d.body), name))),
+      history_(`${key}-old`, old, async (v) => save((await call('get_doc', { p_id: v.id })).body, `Brought back from ${day(v.created_at)}`))]);
+}
+
+// Edit, save as a new draft, or cancel. What is typed stays on the phone until saved.
+function editor(key, { value = '', label, save, cancel }) {
+  const t = area(key, { value, rows: 10, label, placeholder: 'Paste or type here' });
+  return [t, h('div', { class: 'row' }, btn('Save as a new draft', async () => {
+    if (!t.value.trim()) throw new Error('There is nothing to save yet.');
+    ui.edit[key] = false; try { await save(t.value.trim()); } catch (e) { ui.edit[key] = true; throw e; }
+    setDraft(key, null); toast('Saved. The older draft is kept.');
+  }, 'main'), cancel && btn('Cancel', () => { setDraft(key, null); ui.edit[key] = false; render(); }))];
+}
+function history_(key, old, bring) {
+  return fold(key, `Older drafts (${old.length})`, h('ul', { class: 'steps' }, old.slice(0, 40).map((v) => h('li', {},
+    h('span', {}, when(v.created_at), h('div', { class: 'soft' }, v.note || (v.source === 'claude' ? 'Written by Claude' : 'Edited by you'))),
+    btn('Bring back', async () => { await bring(v); toast('Brought back as the newest draft'); })))), old.length > 0);
+}
+
+// Shows Markdown-style text with its headings and bullets, always as plain text nodes.
 const plain = (t) => t.replace(/^#{1,3} /gm, '').replace(/\*\*([^*]+)\*\*/g, '$1');
 function paper(text, limit) {
   let lines = text.split('\n'); const cut = limit && lines.length > limit;
   if (cut) lines = lines.slice(0, limit);
+  const bold = (t) => t.split(/(\*\*[^*]+\*\*)/).filter(Boolean).map((x) => (/^\*\*.+\*\*$/.test(x) ? h('strong', {}, x.slice(2, -2)) : x));
   return h('div', { class: cut ? 'paper cut' : 'paper' }, lines.map((l) => {
     const t = l.trim(); if (!t) return null;
     const m = t.match(/^(#{1,3}) (.*)$/);
-    if (m) return h('p', { class: `l${m[1].length}` }, plain(m[2]));
-    if (/^[-•*] /.test(t)) return h('p', { class: 'li' }, plain(t.slice(2)));
-    return h('p', {}, plain(t));
+    if (m) return h('p', { class: `l${m[1].length}` }, bold(m[2]));
+    if (/^[-•*] /.test(t)) return h('p', { class: 'li' }, bold(t.slice(2)));
+    return h('p', {}, bold(t));
   }));
 }
 
-// ---------- CV ----------
+// ---------- resume and profile: a master copy with a workshop under it ----------
 
-const KINDS = { cv: 'CV', cover_letter: 'Cover letter', other: 'Certificates, references and other notes' };
+const KINDS = { cv: 'Master resume', profile: 'Search profile', cover_letter: 'Cover letter', other: 'Certificates, references and other notes' };
+const NO_CV = "I don't have a resume yet. Please ask me questions and build one with me.";
 
 function uploader(kind, label, cls) {
   const input = h('input', { type: 'file', class: 'hidden', tabindex: '-1', 'aria-hidden': 'true', accept: '.pdf,.docx,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain' });
@@ -272,55 +311,55 @@ function uploader(kind, label, cls) {
       if (text.length > 60000) throw new Error('That file is too long for this page.');
       await call('save_material', { p_kind: kind, p_body: text, p_note: `From ${f.name}` });
       await call('save_file', { p_kind: kind, p_name: f.name.slice(0, 200), p_mime: f.type || 'application/octet-stream', p_data: await toBase64(f) });
-      setDraft(`mat-${kind}`, null); await refresh(); ui.cvMode = 'view'; ui.open.cvAll = true; render();
+      setDraft(`mat-${kind}`, null); await refresh(); ui.edit[`mat-${kind}`] = false; ui.open[`all-${kind}`] = true; render();
       toast('Added. Check that the text came through right.');
     } catch (e) { fail(e); } finally { b.removeAttribute('aria-busy'); input.value = ''; }
   });
   return [b, input];
 }
 
-function editor(kind, done) {
-  const t = area(`mat-${kind}`, { value: S.materials[kind]?.body || '', rows: 12, label: KINDS[kind], placeholder: 'Paste or type here' });
-  return [t, h('div', { class: 'row' }, btn('Save', async () => {
-    if (!t.value.trim()) throw new Error('There is nothing to save yet.');
-    await call('save_material', { p_kind: kind, p_body: t.value.trim(), p_note: 'Edited by you' });
-    setDraft(`mat-${kind}`, null); await refresh(); done?.(); render(); toast('Saved. The older version is kept.');
-  }, 'main'), done && btn('Cancel', () => { setDraft(`mat-${kind}`, null); done(); render(); }))];
-}
+const saveMaterial = (kind) => async (body, note = 'Edited by you') => { await call('save_material', { p_kind: kind, p_body: body, p_note: note }); await refresh(); render(); };
+const materialEditor = (kind) => editor(`mat-${kind}`, { value: S.materials[kind]?.body, label: KINDS[kind], save: saveMaterial(kind), cancel: !!ui.edit[`mat-${kind}`] });
+const materialHistory = (kind) => history_(`ver-${kind}`, S.versions.filter((v) => v.kind === kind).slice(1), async (v) =>
+  saveMaterial(kind)((await call('get_version', { p_id: v.id })).body, `Brought back from ${day(v.created_at)}`));
 
-function versions(kind) {
-  const old = S.versions.filter((v) => v.kind === kind).slice(1);
-  return fold(`ver-${kind}`, `Older versions (${old.length})`, old.slice(0, 30).map((v) => h('div', { class: 'step' },
-    h('div', {}, h('strong', {}, when(v.created_at)), v.note && h('p', {}, v.note)),
-    btn('Bring back', async () => {
-      const { body } = await call('get_version', { p_id: v.id });
-      await call('save_material', { p_kind: kind, p_body: body, p_note: `Brought back from ${day(v.created_at)}` });
-      await refresh(); render(); toast('Brought back');
-    }))), old.length > 0);
+function master(kind) {
+  const m = S.materials[kind], all = `all-${kind}`, long = m.body.split('\n').length > 14;
+  return [h('p', { class: 'soft' }, `Saved ${when(m.created_at)}`), paper(m.body, ui.open[all] ? 0 : 14),
+    long && h('button', { type: 'button', class: 'link', onclick: () => { ui.open[all] = !ui.open[all]; render(); } }, ui.open[all] ? 'Show less' : 'Show all of it'),
+    h('div', { class: 'row' }, btn('Edit', () => { ui.edit[`mat-${kind}`] = true; render(); }), btn('Copy', () => copy(plain(m.body))),
+      kind === 'cv' && btn('Word file', () => download(wordFile(m.body), `${S.person.name.replace(/[^\p{L}\p{N}]+/gu, '-')}-resume.docx`)),
+      kind === 'cv' && uploader('cv', 'Replace with a file')),
+    materialHistory(kind)];
 }
 
 function cvView() {
-  const cv = S.materials.cv; const asked = S.workshop.some((w) => w.author === 'person' && w.body === NO_CV);
-  let master;
-  if (ui.cvMode === 'edit') master = editor('cv', () => { ui.cvMode = 'view'; });
-  else if (!cv) master = [
-    h('p', {}, 'Every tailored resume starts from this one. A PDF, a Word file or pasted text all work.'),
-    h('div', { class: 'row' }, uploader('cv', 'Upload a file', 'main'), btn('Paste or type it', () => { ui.cvMode = 'edit'; render(); })),
-    asked ? h('p', { class: 'nudge calm' }, 'Claude will send questions here after its next check, and build your CV from the answers.')
-      : h('div', { class: 'row' }, btn("I don't have one, ask me questions", async () => { await call('say', { p_body: NO_CV }); await refresh(); render(); }))];
-  else master = [
-    h('p', { class: 'where' }, `Saved ${when(cv.created_at)}`),
-    paper(cv.body, ui.open.cvAll ? 0 : 14),
-    cv.body.split('\n').length > 14 && h('button', { type: 'button', class: 'link', onclick: () => { ui.open.cvAll = !ui.open.cvAll; render(); } }, ui.open.cvAll ? 'Show less' : 'Show all of it'),
-    h('div', { class: 'row' }, btn('Edit', () => { ui.cvMode = 'edit'; render(); }), btn('Copy', () => copy(plain(cv.body))), btn('Get Word file', () => download(wordFile(cv.body), `${S.person.name.replace(/[^\p{L}\p{N}]+/gu, '-')}-CV.docx`))),
-    h('div', { class: 'row' }, uploader('cv', 'Replace with a file')),
-    versions('cv')];
-  return [h('section', { class: 'card' }, h('h2', {}, 'Master CV'), master), workshop(),
-    h('section', { class: 'card' }, h('h2', {}, 'Other materials'),
-      ['cover_letter', 'other'].map((k) => fold(`mat-${k}`, KINDS[k] + (S.materials[k] ? '' : ' (empty)'), [editor(k), h('div', { class: 'row' }, uploader(k, 'Upload a file')), versions(k)])),
-      S.files.length > 0 && fold('files', `Original files (${S.files.length})`, S.files.map(fileRow)))];
+  const cv = S.materials.cv, asked = S.workshop.some((w) => w.author === 'person' && w.body === NO_CV);
+  return [h('section', {}, h('h2', {}, KINDS.cv),
+    ui.edit['mat-cv'] ? materialEditor('cv') : cv ? master('cv') : [
+      h('p', {}, 'Every tailored resume starts from this one. A PDF, a Word file or pasted text all work.'),
+      h('div', { class: 'row' }, uploader('cv', 'Upload a file', 'main'), btn('Paste or type it', () => { ui.edit['mat-cv'] = true; render(); })),
+      asked ? h('blockquote', {}, `Claude will send questions here ${nextCheck()}, and build your resume from the answers.`)
+        : h('div', { class: 'row' }, btn("I don't have one, ask me questions", async () => { await call('say', { p_body: NO_CV, p_topic: 'cv' }); await refresh(); render(); }))]),
+  workshop('cv'),
+  h('section', {}, h('h2', {}, 'Other files'),
+    ['cover_letter', 'other'].map((k) => fold(`mat-${k}`, KINDS[k] + (S.materials[k] ? '' : ' (empty)'), [materialEditor(k), h('div', { class: 'row' }, uploader(k, 'Upload a file')), materialHistory(k)])),
+    fold('files', `Files you uploaded (${S.files.length})`, S.files.map(fileRow), S.files.length > 0))];
 }
-const NO_CV = "I don't have a CV yet. Please ask me questions and build one with me.";
+
+function profileView() {
+  const done = S.answers?.finished_at, p = S.materials.profile;
+  if (!done) return [h('p', {}, 'Answer what you can and leave the rest blank. What you type stays on this phone until you save.'), setup()];
+  return [h('section', {}, h('h2', {}, KINDS.profile),
+    ui.edit['mat-profile'] ? materialEditor('profile') : p ? master('profile') : h('p', { class: 'soft' }, `Claude turns your answers into a short profile: the jobs you are open to, the ones you are not, and your limits. It will be here ${nextCheck()}.`),
+    p && h('p', { class: 'soft' }, 'Claude searches from this profile every Monday.')),
+  workshop('profile'),
+  h('section', {}, fold('answers', 'Your setup answers', setup())),
+  h('section', {}, h('h2', {}, 'Keep this page on your phone'),
+    h('p', {}, 'iPhone: open this page in Safari, tap Share, then Add to Home Screen. Android: open the Chrome menu, then Add to Home screen.'),
+    h('p', {}, 'This link is the only key to your page. Anyone who has it can open it, so keep it to yourself.'),
+    h('div', { class: 'row' }, btn('Copy my link', () => copy(location.href))))];
+}
 
 function fileRow(f) {
   let sure = false;
@@ -328,105 +367,124 @@ function fileRow(f) {
     if (!sure) { sure = true; del.textContent = 'Tap again to delete'; setTimeout(() => { sure = false; del.textContent = 'Delete'; }, 4000); return; }
     await call('delete_file', { p_id: f.id }); S.files = S.files.filter((x) => x !== f); render(); toast('Deleted');
   });
-  return h('div', { class: 'step stack' }, h('div', {}, h('strong', {}, f.name), h('p', {}, `Added ${day(f.created_at)}`)),
+  return h('div', { class: 'ask' }, h('p', {}, f.name, ' ', h('span', { class: 'soft' }, day(f.created_at))),
     h('div', { class: 'row' }, btn('Download', async () => { const r = await call('get_file', { p_id: f.id }); download(fromBase64(r.data, r.mime), r.name); }), del));
 }
 
-const openQuestions = () => S.workshop.filter((w) => w.author === 'claude' && w.kind === 'question' && !S.workshop.some((r) => r.reply_to === w.id));
+const said = (topic) => S.workshop.filter((w) => w.topic === topic);
+const openQuestions = (topic) => said(topic).filter((w) => w.author === 'claude' && w.kind === 'question' && !S.workshop.some((r) => r.reply_to === w.id));
+const openEdits = (topic) => S.suggestions.filter((s) => s.target === topic && s.status === 'open');
+const unread = (topic) => said(topic).some((w) => w.author === 'person' && !w.handled);
 
-function workshop() {
-  const qs = openQuestions(), edits = S.suggestions.filter((s) => s.status === 'open'), queued = S.suggestions.filter((s) => s.status === 'accepted' && !s.applied);
-  const lastClaude = S.workshop.findLast((w) => w.author === 'claude'), notes = S.workshop.filter((w) => w.kind === 'message' && !w.reply_to);
-  const waiting = S.workshop.some((w) => w.author === 'person' && w.id > (lastClaude?.id || 0));
-  const say = area('say', { rows: 2, label: 'Tell Claude something about your CV', placeholder: 'For example: make the summary shorter' });
-  const lastNote = notes.findLast((w) => w.author === 'claude');
-  return h('section', { class: 'card' }, h('h2', {}, 'CV workshop'),
-    !lastClaude && !edits.length && h('p', {}, S.materials.cv ? 'Claude reads your CV at its next check, then leaves questions and edits here.' : 'Once your CV is in, Claude leaves questions and edits here.'),
-    lastNote && h('p', { class: 'said' }, lastNote.body),
-    qs.length > 0 && h('h3', {}, qs.length === 1 ? 'One question for you' : `${qs.length} questions for you`),
-    qs.map((q) => {
-      const t = area(`q${q.id}`, { rows: 2, id: `q${q.id}` });
-      const send = (body) => async () => { if (!body()) throw new Error('Write an answer first, or skip it.'); await call('say', { p_body: body(), p_reply_to: q.id }); setDraft(`q${q.id}`, null); await refresh(); render(); toast(openQuestions().length ? 'Answer saved' : 'All answered. Claude picks these up at its next check.'); };
-      return h('div', { class: 'ask' }, h('label', { for: `q${q.id}` }, q.body), t, h('div', { class: 'row' }, btn('Save answer', send(() => t.value.trim()), 'main'), btn('Skip', send(() => '(skipped)'))));
-    }),
-    edits.length > 0 && h('h3', {}, edits.length === 1 ? 'One suggested edit' : `${edits.length} suggested edits`),
-    edits.map(edit),
-    queued.length > 0 && h('p', { class: 'nudge calm' }, `${queued.length === 1 ? 'One edit you accepted goes' : `${queued.length} edits you accepted go`} into your CV at Claude's next check.`),
-    waiting && !qs.length && h('p', { class: 'nudge calm' }, 'Claude has your last message and will reply at its next check.'),
-    h('div', { class: 'ask' }, say, h('div', { class: 'row' }, btn('Send to Claude', async () => {
-      if (!say.value.trim()) throw new Error('Write something first.');
-      await call('say', { p_body: say.value.trim() }); setDraft('say', null); await refresh(); render(); toast('Sent. Claude replies at its next check.');
-    }))),
-    fold('history', 'Everything said so far', S.workshop.map((w) => h('p', { class: `line ${w.author}` }, h('strong', {}, w.author === 'claude' ? 'Claude' : 'You'), ' ', w.body)), S.workshop.length > 0));
+function question(q) {
+  const key = `q${q.id}`, t = area(key, { rows: 2, id: key });
+  const send = (body) => async () => {
+    if (!body()) throw new Error('Write an answer first, or skip it.');
+    await call('say', { p_body: body(), p_topic: q.topic, p_reply_to: q.id }); setDraft(key, null); await refresh(); render();
+    toast(openQuestions(q.topic).length ? 'Answer saved' : `All answered. Claude reads them ${nextCheck()}.`);
+  };
+  return h('div', { class: 'ask' }, h('label', { for: key }, q.body), t, h('div', { class: 'row' }, btn('Save answer', send(() => t.value.trim()), 'main'), btn('Skip', send(() => '(skipped)'))));
+}
+
+function sayBox(topic, label, placeholder) {
+  const key = `say-${topic}`, t = area(key, { rows: 3, id: key, placeholder });
+  return h('div', { class: 'ask' }, h('label', { for: key }, label), t, h('div', { class: 'row' }, btn('Send to Claude', async () => {
+    if (!t.value.trim()) throw new Error('Write something first.');
+    await call('say', { p_body: t.value.trim(), p_topic: topic }); setDraft(key, null); await refresh(); render(); toast(`Sent. Claude answers ${nextCheck()}.`);
+  }, topic === 'ask' ? 'main' : '')));
+}
+
+const lines = (list) => list.map((w) => h('p', { class: `line ${w.author}` }, h('strong', {}, w.author === 'claude' ? 'Claude' : 'You'), ' ', h('span', { class: 'soft' }, when(w.created_at)), h('br'), w.body));
+
+function workshop(topic) {
+  const what = topic === 'cv' ? 'resume' : 'profile', all = said(topic), qs = openQuestions(topic), edits = openEdits(topic);
+  const queued = S.suggestions.filter((s) => s.target === topic && s.status === 'accepted' && !s.applied).length;
+  const note = all.findLast((w) => w.author === 'claude' && w.kind === 'message');
+  return h('section', {}, h('h2', {}, topic === 'cv' ? 'Resume workshop' : 'Profile workshop'),
+    !note && !edits.length && !qs.length && h('p', { class: 'soft' }, S.materials[topic] ? `Claude leaves questions and edits here ${nextCheck()}.` : `Once your ${what} is in, Claude leaves questions and edits here.`),
+    note && h('blockquote', { class: 'pre' }, note.body),
+    qs.length > 0 && [h('h3', {}, qs.length === 1 ? 'One question for you' : `${qs.length} questions for you`), qs.map(question)],
+    edits.length > 0 && [h('h3', {}, edits.length === 1 ? 'One suggested edit' : `${edits.length} suggested edits`), edits.map(edit)],
+    queued > 0 && h('p', { class: 'soft' }, `${queued === 1 ? 'One edit' : `${queued} edits`} you accepted will be in your ${what} ${nextCheck()}.`),
+    unread(topic) && !qs.length && h('p', { class: 'soft' }, `Claude reads what you sent ${nextCheck()}.`),
+    sayBox(topic, `Ask for a change to your ${what}`, topic === 'cv' ? 'For example: make the summary shorter' : 'For example: I would also take part-time work'),
+    fold(`history-${topic}`, 'Everything said so far', lines(all), all.length > 0));
 }
 
 function edit(s) {
-  const key = `sug${s.id}`, editing = ui.open[key];
+  const key = `sug${s.id}`, editing = ui.open[key], what = s.target === 'cv' ? 'resume' : 'profile';
   const t = editing && area(key, { value: s.after, rows: 3, label: 'New wording' });
   const decide = (yes) => async () => {
     const r = await call('decide', { p_id: s.id, p_accept: yes, p_text: editing ? t.value : null });
     setDraft(key, null); await refresh(); render();
-    toast(!yes ? 'Left as it was' : r.applied ? 'Your CV is updated' : 'Accepted. It goes in at the next check.');
+    toast(!yes ? 'Left as it was' : r.applied ? `Your ${what} is updated` : `Accepted. It will be in ${nextCheck()}.`);
   };
-  return h('div', { class: 'edit' },
-    s.before && [h('h4', {}, 'Now'), h('p', { class: 'before' }, plain(s.before))],
-    h('h4', {}, s.before ? 'Suggested' : 'Add this'), editing ? t : h('p', { class: 'after' }, plain(s.after)),
-    s.reason && h('p', { class: 'where' }, s.reason),
-    h('div', { class: 'row three' }, btn('Use it', decide(true), 'main'), !editing && btn('Change it', () => { ui.open[key] = true; render(); }), btn('No thanks', decide(false))));
+  return h('div', { class: 'ask' },
+    s.before && h('p', { class: 'before' }, plain(s.before)),
+    editing ? t : h('p', { class: 'after' }, plain(s.after)),
+    s.reason && h('p', { class: 'soft' }, s.reason),
+    h('div', { class: 'row' }, btn('Use it', decide(true), 'main'), !editing && btn('Change it', () => { ui.open[key] = true; render(); }), btn('No thanks', decide(false))));
+}
+
+// ---------- ask Claude ----------
+
+function askView() {
+  const all = said('ask');
+  return [h('p', {}, `Ask anything about your search, an interview or a form. Claude reads this page four times a day and answers here. Next time: ${nextCheck()}.`),
+    all.length > 0 && h('section', {}, lines(all.slice(-40))),
+    unread('ask') && h('p', { class: 'soft' }, `Claude answers ${nextCheck()}.`),
+    openQuestions('ask').map(question),
+    sayBox('ask', 'Your message', 'For example: I have an interview Thursday. What should I prepare?')];
 }
 
 // ---------- setup ----------
 
-function setupView() {
+function setup() {
   const saved = S.answers?.answers || {};
   let now; try { now = { ...saved, ...JSON.parse(getDraft('setup') || '{}') }; } catch { now = { ...saved }; }
   const keep = () => setDraft('setup', JSON.stringify(now));
   const field = (q) => {
     if (q.pick) {
       const on = (o) => (q.many ? (now[q.id] || []).includes(o) : now[q.id] === o);
-      const set = h('fieldset', {}, h('legend', {}, q.label), h('div', { class: 'chips' }, q.pick.map((o) => {
+      return h('fieldset', {}, h('legend', {}, q.label), h('div', { class: 'chips' }, q.pick.map((o) => {
         const i = h('input', { type: q.many ? 'checkbox' : 'radio', name: q.id, id: `${q.id}-${o}`, onchange: () => {
           now[q.id] = q.many ? q.pick.filter((x) => (x === o ? i.checked : on(x))) : o; keep(); } });
         i.checked = on(o); return h('label', { for: `${q.id}-${o}` }, i, h('span', {}, o)); })));
-      return set;
     }
     const t = h('textarea', { rows: q.rows, id: q.id, maxlength: 3000, 'aria-describedby': q.hint ? `${q.id}-h` : null, oninput: () => { now[q.id] = t.value; keep(); grow(t); } });
     t.value = now[q.id] || ''; requestAnimationFrame(() => t.isConnected && t.value && grow(t));
-    return h('div', { class: 'q' }, h('label', { for: q.id }, q.label), q.hint && h('p', { class: 'where', id: `${q.id}-h` }, q.hint), t);
+    return h('div', { class: 'q' }, h('label', { for: q.id }, q.label), q.hint && h('p', { class: 'soft', id: `${q.id}-h` }, q.hint), t);
   };
   const first = !S.answers?.finished_at;
-  return [
-    h('p', { class: 'intro' }, first ? 'Answer what you can and leave the rest blank. What you type stays on this phone until you save.' : `Saved ${when(S.answers.updated_at)}. Changes are used for the next Monday list.`),
-    GROUPS.map((g) => h('section', { class: 'card' }, h('h2', {}, g.title), g.items.map(field))),
-    h('div', { class: 'row savebar' }, btn(first ? 'Save and start my search' : 'Save changes', async () => {
+  return [GROUPS.map((g) => h('section', {}, h('h2', {}, g.title), g.items.map(field))),
+    h('div', { class: 'row' }, btn(first ? 'Save and start my search' : 'Save changes', async () => {
       const missing = GROUPS.flatMap((g) => g.items).find((q) => q.needed && !String(now[q.id] || '').trim());
       if (missing) { document.getElementById(missing.id).focus(); throw new Error('This one is needed to search: ' + missing.label); }
       await call('save_answers', { p_answers: now, p_finished: true }); setDraft('setup', null); await refresh();
-      first ? go(S.materials.cv ? 'jobs' : 'cv') : render(); toast(first && !S.materials.cv ? 'Saved. Next, add your CV.' : 'Saved');
-    }, 'main')),
-    h('section', { class: 'card' }, h('h2', {}, 'Keep this page on your phone'),
-      h('p', {}, 'iPhone: open this page in Safari, tap Share, then Add to Home Screen. Android: open the Chrome menu, then Add to Home screen.'),
-      h('p', {}, 'This link is the only key to your page. Anyone who has it can open it, so keep it to yourself.'),
-      h('div', { class: 'row' }, btn('Copy my link', () => copy(location.href))))];
+      if (first) return go(S.materials.cv ? 'jobs' : 'cv'), toast(S.materials.cv ? 'Saved' : 'Saved. Next, add your resume.');
+      if (S.materials.profile) { await call('say', { p_body: 'I changed my setup answers. Please update my profile to match.', p_topic: 'profile' }); await refresh(); }
+      render(); toast('Saved. Claude updates your profile at the next check.');
+    }, 'main'))];
 }
 
 // ---------- frame ----------
 
-const TABS = { jobs: ['Jobs', jobsView], tracker: ['Tracker', trackerView], cv: ['My CV', cvView], setup: ['Setup', setupView] };
+const TABS = { jobs: ['Jobs', jobsView], cv: ['Resume', cvView], profile: ['Profile', profileView], ask: ['Ask', askView] };
 
 function render() {
-  const badge = { jobs: S.jobs.filter((j) => j.status === 'new').length, cv: openQuestions().length + S.suggestions.filter((s) => s.status === 'open').length };
+  const waiting = (t) => openQuestions(t).length + openEdits(t).length;
+  const badge = { jobs: S.jobs.filter((j) => j.status === 'new').length, cv: waiting('cv'), profile: waiting('profile'), ask: openQuestions('ask').length };
   const seen = S.person.last_checked_at;
   app.replaceChildren(
     h('header', {}, h('h1', {}, ui.tab === 'jobs' ? `Hi ${S.person.name.split(' ')[0]}` : TABS[ui.tab][0]),
-      h('p', { class: 'where' }, demo ? 'Sample page with a made-up person. Nothing here is saved.' : seen ? `Claude last checked ${when(seen)}` : 'Claude checks this page a few times a day')),
+      h('p', { class: 'soft' }, demo ? 'Sample page with a made-up person. Nothing here is saved.' : seen ? `Claude last checked ${when(seen)}` : `Claude's first check is ${nextCheck()}`)),
     h('main', {}, TABS[ui.tab][1]()),
     h('nav', { 'aria-label': 'Sections' }, Object.entries(TABS).map(([k, [label]]) =>
-      h('button', { type: 'button', 'aria-current': ui.tab === k ? 'page' : null, onclick: () => go(k) }, icon(k), h('span', {}, label), badge[k] > 0 && h('b', { 'aria-label': `${badge[k]} waiting` }, String(badge[k]))))));
+      h('button', { type: 'button', 'aria-current': ui.tab === k ? 'page' : null, onclick: () => go(k) }, label, badge[k] > 0 && h('span', { class: 'count', 'aria-label': `${badge[k]} waiting` }, ` ${badge[k]}`)))));
 }
 
 function message(title, text, retry) {
-  app.replaceChildren(h('main', { class: 'alone' }, h('h1', {}, title), h('p', {}, text), retry && h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn main', onclick: start }, 'Try again'))));
+  app.replaceChildren(h('main', { class: 'alone' }, h('h1', {}, title), h('p', {}, text), retry && h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn main', onclick: boot }, 'Try again'))));
 }
 const showBadLink = () => message("This link doesn't open a page", 'Check that you copied all of it, or ask for a new one.');
 
@@ -441,7 +499,7 @@ function findKey() {
   } catch { return k; }
 }
 
-async function start() {
+async function boot() {
   try {
     if (demo) { call = (await import('./demo.js')).demo(); draftSpace = 'demo-'; }
     else {
@@ -450,7 +508,7 @@ async function start() {
       if (!SUPABASE_URL) return message('Not switched on yet', 'This page is still being set up.');
       call = remote(key); draftSpace = key.slice(0, 6) + '-';
     }
-    await refresh(); render();
+    await refresh(); ui.folder = history.state?.folder ?? null; render();
   } catch (e) { e.badLink ? showBadLink() : message("The page didn't load", e.message, true); }
 }
 
@@ -462,4 +520,4 @@ document.addEventListener('visibilitychange', async () => {
   if (!S || demo || Date.now() - hiddenAt < 60000 || /TEXTAREA|INPUT|SELECT/.test(document.activeElement?.tagName)) return;
   try { await refresh(); render(); } catch { /* keep what is on screen */ }
 });
-start();
+boot();

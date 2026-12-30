@@ -3,7 +3,7 @@ export const GROUPS = [
   { title: 'The work', items: [
     { id: 'careers', label: 'What kinds of work or careers are you looking for?', hint: 'More than one is fine. Say it however you would to a friend.', rows: 3, needed: true },
     { id: 'titles', label: 'Any job titles you already have in mind?', hint: 'Leave blank if you want ideas.', rows: 2 },
-    { id: 'background', label: 'What have you done so far?', hint: 'Last job or two, school, certificates. Rough is fine, your CV has the details.', rows: 3 },
+    { id: 'background', label: 'What have you done so far?', hint: 'Last job or two, school, certificates. Rough is fine, your resume has the details.', rows: 3 },
     { id: 'liked', label: 'What did you like doing at work, and what do you never want to do again?', rows: 3 },
     { id: 'reach', label: 'How big a step should these jobs be?', pick: ['About my level', 'A step up', 'A new field', 'A mix'] },
   ] },
