@@ -88,7 +88,17 @@ function runs(line) {
 const para = (style, line) => `<w:p><w:pPr><w:pStyle w:val="${style}"/></w:pPr>${runs(line)}</w:p>`;
 
 // The person's own Word file, with new wording in it.
-export const filledWordFile = async (blob, text) => zip(await fillDocx(await blob.arrayBuffer(), text));
+export const filledWordFile = async (blob, text) => zip(await squeeze(await fillDocx(await blob.arrayBuffer(), text)));
+
+// Keeps the file about as small as the one that was uploaded.
+async function squeeze(files) {
+  const out = new Map();
+  for (const [name, d] of files) {
+    const small = d.length > 200 && new Uint8Array(await new Response(new Blob([d]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer());
+    out.set(name, small && small.length < d.length ? { packed: small, size: d.length, crc: crc(d) } : d);
+  }
+  return out;
+}
 
 export function wordFile(text, font = 'Calibri') {
   const body = text.replace(/\r/g, '').split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
@@ -128,9 +138,9 @@ function zip(files) {
   const enc = new TextEncoder(), list = files instanceof Map ? [...files] : Object.entries(files); const parts = []; const central = []; let at = 0;
   const pack = (sizes, vals) => { const v = new DataView(new ArrayBuffer(sizes.reduce((a, b) => a + b, 0))); let o = 0; sizes.forEach((s, i) => { s === 4 ? v.setUint32(o, vals[i], true) : v.setUint16(o, vals[i], true); o += s; }); return new Uint8Array(v.buffer); };
   for (const [name, text] of list) {
-    const n = enc.encode(name), d = typeof text === 'string' ? enc.encode(text) : text, c = crc(d);
-    const local = pack([4, 2, 2, 2, 2, 2, 4, 4, 4, 2, 2], [0x04034b50, 20, 0x800, 0, 0, 0x5a21, c, d.length, d.length, n.length, 0]);
-    central.push(pack([4, 2, 2, 2, 2, 2, 2, 4, 4, 4, 2, 2, 2, 2, 2, 4, 4], [0x02014b50, 20, 20, 0x800, 0, 0, 0x5a21, c, d.length, d.length, n.length, 0, 0, 0, 0, 0, at]), n);
+    const n = enc.encode(name), d = typeof text === 'string' ? enc.encode(text) : text.packed || text, c = text.crc ?? crc(d), full = text.size ?? d.length, way = text.packed ? 8 : 0;
+    const local = pack([4, 2, 2, 2, 2, 2, 4, 4, 4, 2, 2], [0x04034b50, 20, 0x800, way, 0, 0x5a21, c, d.length, full, n.length, 0]);
+    central.push(pack([4, 2, 2, 2, 2, 2, 2, 4, 4, 4, 2, 2, 2, 2, 2, 4, 4], [0x02014b50, 20, 20, 0x800, way, 0, 0x5a21, c, d.length, full, n.length, 0, 0, 0, 0, 0, at]), n);
     parts.push(local, n, d); at += local.length + n.length + d.length;
   }
   const size = central.reduce((a, b) => a + b.length, 0), count = list.length;

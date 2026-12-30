@@ -146,10 +146,12 @@ function rewrite(parts, text) {
   while (e < max - s && old[old.length - 1 - e] === text[text.length - 1 - e]) e++;
   const to = old.length - e; let add = text.slice(s, text.length - e), at = 0;
   const host = () => parts.find((x) => !x.solid);
+  // New words right after a bold label belong to the text that follows it.
+  const after = (x) => /\s$/.test(old.slice(0, s)) && parts.slice(parts.indexOf(x) + 1).some((y) => !y.solid && y.text);
   for (const x of parts) {
     const from = at, end = at + x.text.length; at = end;
     if (x.solid) { if (s < end && to > from) { x.el.remove(); x.text = ''; } continue; }
-    const a = Math.max(s, from), b = Math.min(to, end), here = add !== null && s >= from && (s < end || (s === end && s === to));
+    const a = Math.max(s, from), b = Math.min(to, end), here = add !== null && s >= from && (s < end || (s === end && s === to && !after(x)));
     if (a >= b && !here) continue;
     const put = here ? add : ''; if (here) add = null;
     x.text = x.text.slice(0, a - from) + put + x.text.slice(Math.max(a, b) - from); setText(x.el, x.text);
