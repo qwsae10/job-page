@@ -8,7 +8,7 @@ const toastBox = document.getElementById('toast');
 const demo = new URLSearchParams(location.search).has('demo');
 
 let call, S;
-const ui = { tab: 'jobs', list: 'board', folder: null, open: {}, edit: {} };
+const ui = { tab: 'jobs', list: 'board', folder: null, page: null, open: {}, edit: {} };
 
 // ---------- small helpers ----------
 
@@ -94,9 +94,13 @@ async function refresh() {
   const [all, search] = await Promise.all([call('load'), call('last_search').catch(() => null)]);
   S = { ...all, search };
 }
-function go(tab) { if (ui.folder) history.replaceState(null, ''); ui.tab = tab; ui.folder = null; render(); scrollTo(0, 0); }
-function openFolder(id) { ui.folder = id; ui.tab = 'jobs'; history.pushState({ folder: id }, ''); render(); scrollTo(0, 0); }
-addEventListener('popstate', (e) => { if (!S) return; ui.folder = e.state?.folder ?? null; render(); });
+// A folder and a Setup page each get a step in the phone's Back button.
+function go(tab) { if (history.state) history.replaceState(null, ''); Object.assign(ui, { tab, folder: null, page: null }); render(); scrollTo(0, 0); }
+function at(state) { ui.folder = state?.folder ?? null; ui.page = state?.page ?? null; if (ui.folder) ui.tab = 'jobs'; if (ui.page) ui.tab = 'setup'; }
+function open(state) { history[history.state ? 'replaceState' : 'pushState'](state, ''); at(state); render(); scrollTo(0, 0); }
+const openFolder = (id) => open({ folder: id }), openPage = (page) => open({ page });
+addEventListener('popstate', (e) => { if (!S) return; at(e.state); render(); });
+const back = (label) => h('button', { type: 'button', class: 'link', onclick: () => history.back() }, `‹ ${label}`);
 
 // ---------- jobs ----------
 
@@ -147,8 +151,8 @@ async function askKit(job, request) {
 function entry(job) {
   const list = IN[job.status], waited = job.status === 'applied' && job.applied_on ? daysSince(job.applied_on) : 0;
   const kit = S.kits.find((k) => k.job_id === job.id);
-  const folder = job.started_on && h('button', { type: 'button', class: 'folder', onclick: () => openFolder(job.id) }, folderName(job),
-    kit?.status === 'asked' && h('span', { class: 'soft' }, `Claude is writing this, ready ${nextCheck()}`));
+  const state = kit?.status === 'asked' ? `Claude is writing this, ready ${nextCheck()}` : kit?.status === 'stuck' ? 'Claude needs the text of the ad' : S.docs.some((d) => d.job_id === job.id) ? 'Resume and letter are inside' : 'Nothing inside yet';
+  const folder = job.started_on && h('button', { type: 'button', class: 'folder', onclick: () => openFolder(job.id) }, folderName(job), h('span', { class: 'soft' }, state));
   return h('article', { class: 'job' }, h('h3', {}, job.title), facts(job),
     list === 'board' ? about(job) : fold(`about${job.id}`, 'About this job', about(job), job.description || job.why || job.concern),
     folder,
@@ -156,7 +160,7 @@ function entry(job) {
     list === 'done' && outcome(job),
     h('div', { class: 'row' },
       list === 'board' && btn('Accept', () => setStatus(job, 'saved'), 'main'),
-      list === 'todo' && !job.started_on && btn('Start', () => start(job), 'main'),
+      list === 'todo' && !job.started_on && btn('Start application', () => start(job), 'main'),
       list === 'todo' && btn('I applied', () => setStatus(job, 'applied'), job.started_on ? 'main' : ''),
       list === 'archived' && btn('Put back', () => setStatus(job, job.started_on ? 'saved' : 'new')),
       (list === 'board' || list === 'todo') && btn('Archive', () => setStatus(job, 'dismissed')),
@@ -176,20 +180,22 @@ function jobsView() {
   const week = list.filter((j) => daysSince(j.added_at) < 7), older = list.filter((j) => daysSince(j.added_at) >= 7);
   const empty = {
     board: !done ? null : S.person.last_search_at ? 'Nothing new right now. The next jobs come Monday morning.' : `Your first jobs will be here ${nextCheck()}. After that, new ones come every Monday morning.`,
-    todo: 'Jobs you accept go here. Tap Start on one and it gets its own folder, with a resume and letter written for it.',
+    todo: 'Jobs you accept go here. Tap Start application on one and it gets its own folder, with a resume and letter written for it.',
     done: 'Jobs you applied to go here.', archived: 'Jobs you archive go here. They are never suggested again.' }[ui.list];
   return [
     (!done || !cv) && h('section', { class: 'start' }, h('h2', {}, done || cv ? 'One thing left' : 'Two things to do first'),
       h('ul', { class: 'steps' },
-        !done && h('li', {}, h('span', {}, 'Say what you want. About five minutes.'), btn('Start', () => go('profile'), 'main')),
-        !cv && h('li', {}, h('span', {}, 'Add your resume, or build one from questions.'), btn('Add', () => go('cv'), done ? 'main' : '')))),
+        !done && h('li', {}, h('span', {}, 'Say what you want. About five minutes.'), btn('Start', () => openPage('answers'), 'main')),
+        !cv && h('li', {}, h('span', {}, 'Add your resume, or build one from questions.'), btn('Add', () => openPage('cv'), done ? 'main' : '')))),
     h('div', { class: 'tabs', role: 'group', 'aria-label': 'Show' }, Object.entries(LISTS).map(([k, label]) =>
-      h('button', { type: 'button', 'aria-pressed': String(ui.list === k), onclick: () => { ui.list = k; render(); } }, label, ' ', h('span', { class: 'count' }, String(by(k).length))))),
+      h('button', { type: 'button', 'aria-pressed': String(ui.list === k), onclick: () => { ui.list = k; render(); } }, label, count(by(k).length)))),
     ui.list === 'board' && older.length > 0 ? [week.length > 0 && [h('h2', {}, 'New this week'), week.map(entry)], h('h2', {}, 'From earlier'), older.map(entry)] : list.map(entry),
     !list.length && empty && h('p', { class: 'soft' }, empty),
     ui.list === 'board' && [addJob(), coverage()],
   ];
 }
+
+const count = (n) => h('span', { class: 'count' }, ` (${n})`);
 
 // Real counts from the last search, including anything that didn't work.
 function coverage() {
@@ -230,17 +236,17 @@ function folderView(job) {
   const want = area(`ask${job.id}`, { rows: 3, id: `ask${job.id}`, placeholder: 'For example: make the letter shorter and mention my ordering work' });
   const note = area(`note${job.id}`, { value: job.note, rows: 3, label: 'Your notes', placeholder: 'Names, dates, next step' });
   return [
-    h('button', { type: 'button', class: 'link', onclick: () => history.back() }, `‹ ${LISTS[IN[job.status]]}`),
+    back(LISTS[IN[job.status]]),
     h('h2', {}, folderName(job)), facts(job),
     h('div', { class: 'row' }, job.status === 'saved' && btn('I applied', () => setStatus(job, 'applied'), 'main'), adLink(job)),
     IN[job.status] === 'done' && outcome(job),
     asked && h('blockquote', {}, `Claude is working on this. New drafts will be here ${nextCheck()}.`),
     kit?.status === 'stuck' && h('blockquote', { class: 'warn' }, kit.notes || 'Claude could not open this ad. Paste its text under "The ad", then ask for drafts again.'),
-    !S.materials.cv && h('blockquote', { class: 'warn' }, 'Add your resume in the Resume tab first. Every tailored one starts from it.'),
-    kit?.verdict && h('blockquote', { class: 'pre' }, kit.verdict),
+    !S.materials.cv && h('blockquote', { class: 'warn' }, 'Add your resume in Setup first. Every tailored one starts from it.'),
+    kit?.verdict && h('blockquote', { class: 'verdict' }, kit.verdict.split('\n').filter(Boolean).map(verdictLine)),
     h('div', { class: 'files' },
       Object.keys(DOCS).map((k) => docFile(job, k)),
-      kit?.status !== 'stuck' && fold(`kn${job.id}`, 'Check before you send', paper(kit?.notes || ''), kit?.notes),
+      kit?.status !== 'stuck' && (ui.open[`kn${job.id}`] ??= true, true) && fold(`kn${job.id}`, 'Check before you send', paper(kit?.notes || ''), kit?.notes),
       fold(`ad-${job.id}`, 'The ad', [about(job), h('h4', {}, 'Paste the full ad if Claude could not open it'), ad, h('div', { class: 'row' }, btn('Save the ad', async () => {
         await call('set_ad', { p_job: job.id, p_text: ad.value }); job.description = ad.value; setDraft(`ad${job.id}`, null); render(); toast('Saved'); }))]),
       fold(`note${job.id}`, job.note ? 'Your notes' : 'Your notes (empty)', [note, h('div', { class: 'row' }, btn('Save notes', async () => {
@@ -249,6 +255,13 @@ function folderView(job) {
       h('div', { class: 'row' }, btn(asked ? 'Update the request' : has ? 'Ask for a new draft' : 'Write my resume and letter', async () => {
         if (has && !want.value.trim()) throw new Error('Say what should change first.');
         await askKit(job, want.value); setDraft(`ask${job.id}`, null); render(); toast(`Asked. It will be here ${nextCheck()}.`); }, has ? '' : 'main')))];
+}
+
+// "Biggest gap: ..." reads faster with its label in bold.
+function verdictLine(line) {
+  const m = line.match(/^((?:Apply|Maybe|Skip)[^:]*?\.)?\s*(?:(Best match|Biggest gap|Check first):)?\s*(.*)$/);
+  if (!m || (!m[1] && !m[2])) return h('p', {}, line);
+  return [m[1] && h('p', {}, h('strong', {}, m[1])), (m[2] || m[3]) && h('p', {}, m[2] && h('strong', {}, `${m[2]}. `), m[2] ? m[3][0]?.toUpperCase() + m[3].slice(1) : m[3])];
 }
 
 function docFile(job, kind) {
@@ -295,7 +308,7 @@ function paper(text, limit) {
 
 // ---------- resume and profile: a master copy with a workshop under it ----------
 
-const KINDS = { cv: 'Master resume', profile: 'Search profile', cover_letter: 'Cover letter', other: 'Certificates, references and other notes' };
+const KINDS = { cv: 'Your resume', profile: 'Your profile', cover_letter: 'Cover letter', other: 'Certificates, references and other notes' };
 const NO_CV = "I don't have a resume yet. Please ask me questions and build one with me.";
 
 function uploader(kind, label, cls) {
@@ -324,8 +337,8 @@ const materialHistory = (kind) => history_(`ver-${kind}`, S.versions.filter((v) 
   saveMaterial(kind)((await call('get_version', { p_id: v.id })).body, `Brought back from ${day(v.created_at)}`));
 
 function master(kind) {
-  const m = S.materials[kind], all = `all-${kind}`, long = m.body.split('\n').length > 14;
-  return [h('p', { class: 'soft' }, `Saved ${when(m.created_at)}`), paper(m.body, ui.open[all] ? 0 : 14),
+  const m = S.materials[kind], all = `all-${kind}`, long = m.body.split('\n').length > 10;
+  return [h('p', { class: 'soft' }, `Saved ${when(m.created_at)}`), paper(m.body, ui.open[all] ? 0 : 10),
     long && h('button', { type: 'button', class: 'link', onclick: () => { ui.open[all] = !ui.open[all]; render(); } }, ui.open[all] ? 'Show less' : 'Show all of it'),
     h('div', { class: 'row' }, btn('Edit', () => { ui.edit[`mat-${kind}`] = true; render(); }), btn('Copy', () => copy(plain(m.body))),
       kind === 'cv' && btn('Word file', () => download(wordFile(m.body), `${S.person.name.replace(/[^\p{L}\p{N}]+/gu, '-')}-resume.docx`)),
@@ -333,32 +346,57 @@ function master(kind) {
     materialHistory(kind)];
 }
 
+// Anything waiting for an answer goes above the text it is about.
+const waiting = (t) => openQuestions(t).length + openEdits(t).length;
+const withWorkshop = (topic, text) => (waiting(topic) ? [workshop(topic), text] : [text, workshop(topic)]);
+
 function cvView() {
   const cv = S.materials.cv, asked = S.workshop.some((w) => w.author === 'person' && w.body === NO_CV);
-  return [h('section', {}, h('h2', {}, KINDS.cv),
+  return withWorkshop('cv', h('section', {}, h('h2', {}, KINDS.cv),
     ui.edit['mat-cv'] ? materialEditor('cv') : cv ? master('cv') : [
       h('p', {}, 'Every tailored resume starts from this one. A PDF, a Word file or pasted text all work.'),
       h('div', { class: 'row' }, uploader('cv', 'Upload a file', 'main'), btn('Paste or type it', () => { ui.edit['mat-cv'] = true; render(); })),
       asked ? h('blockquote', {}, `Claude will send questions here ${nextCheck()}, and build your resume from the answers.`)
-        : h('div', { class: 'row' }, btn("I don't have one, ask me questions", async () => { await call('say', { p_body: NO_CV, p_topic: 'cv' }); await refresh(); render(); }))]),
-  workshop('cv'),
-  h('section', {}, h('h2', {}, 'Other files'),
-    ['cover_letter', 'other'].map((k) => fold(`mat-${k}`, KINDS[k] + (S.materials[k] ? '' : ' (empty)'), [materialEditor(k), h('div', { class: 'row' }, uploader(k, 'Upload a file')), materialHistory(k)])),
-    fold('files', `Files you uploaded (${S.files.length})`, S.files.map(fileRow), S.files.length > 0))];
+        : h('div', { class: 'row' }, btn("I don't have one, ask me questions", async () => { await call('say', { p_body: NO_CV, p_topic: 'cv' }); await refresh(); render(); }))]));
 }
 
 function profileView() {
-  const done = S.answers?.finished_at, p = S.materials.profile;
-  if (!done) return [h('p', {}, 'Answer what you can and leave the rest blank. What you type stays on this phone until you save.'), setup()];
-  return [h('section', {}, h('h2', {}, KINDS.profile),
+  const p = S.materials.profile;
+  if (!S.answers?.finished_at) return [h('p', {}, 'Your profile is made from your setup answers, so start there.'), h('div', { class: 'row' }, btn('Answer the questions', () => openPage('answers'), 'main'))];
+  return withWorkshop('profile', h('section', {}, h('h2', {}, KINDS.profile),
     ui.edit['mat-profile'] ? materialEditor('profile') : p ? master('profile') : h('p', { class: 'soft' }, `Claude turns your answers into a short profile: the jobs you are open to, the ones you are not, and your limits. It will be here ${nextCheck()}.`),
-    p && h('p', { class: 'soft' }, 'Claude searches from this profile every Monday.')),
-  workshop('profile'),
-  h('section', {}, fold('answers', 'Your setup answers', setup())),
-  h('section', {}, h('h2', {}, 'Keep this page on your phone'),
-    h('p', {}, 'iPhone: open this page in Safari, tap Share, then Add to Home Screen. Android: open the Chrome menu, then Add to Home screen.'),
-    h('p', {}, 'This link is the only key to your page. Anyone who has it can open it, so keep it to yourself.'),
-    h('div', { class: 'row' }, btn('Copy my link', () => copy(location.href))))];
+    p && h('p', { class: 'soft' }, 'Claude searches from this profile every Monday.')));
+}
+
+const answersView = () => [h('p', {}, S.answers?.finished_at ? 'Change anything here and Claude updates your profile to match.' : 'Answer what you can and leave the rest blank. What you type stays on this phone until you save.'), setup()];
+
+const filesView = () => [h('p', {}, 'Claude can use these when it writes for you.'), h('div', { class: 'files' },
+  ['cover_letter', 'other'].map((k) => fold(`mat-${k}`, KINDS[k] + (S.materials[k] ? '' : ' (empty)'), [materialEditor(k), h('div', { class: 'row' }, uploader(k, 'Upload a file')), materialHistory(k)])),
+  fold('files', `Files you uploaded (${S.files.length})`, S.files.map(fileRow), S.files.length > 0))];
+
+const phoneView = () => [
+  h('p', {}, h('strong', {}, 'iPhone. '), 'Open this page in Safari, tap Share, then Add to Home Screen.'),
+  h('p', {}, h('strong', {}, 'Android. '), 'Open the Chrome menu, then tap Add to Home screen.'),
+  h('p', {}, 'This link is the only key to your page. Anyone who has it can open it, so keep it to yourself.'),
+  h('div', { class: 'row' }, btn('Copy my link', () => copy(location.href)))];
+
+// ---------- setup: everything that is set once and changed now and then ----------
+
+const PAGES = {
+  cv: ['Resume', cvView, () => (S.materials.cv ? `Saved ${when(S.materials.cv.created_at)}` : 'Not added yet')],
+  profile: ['Job search profile', profileView, () => (S.materials.profile ? 'The jobs you are open to, and your limits' : 'Claude writes this from your answers')],
+  answers: ['Setup questions', answersView, () => (S.answers?.finished_at ? `Answered ${when(S.answers.updated_at || S.answers.finished_at)}` : 'Not answered yet, about five minutes')],
+  files: ['Other files', filesView, () => 'A cover letter you like, certificates, references'],
+  phone: ['Keep this page on your phone', phoneView, () => 'Add it to your home screen'],
+};
+function toDo(topic) {
+  const q = openQuestions(topic).length, e = openEdits(topic).length, n = (x, w) => x > 0 && `${x} ${w}${x === 1 ? '' : 's'}`;
+  return [n(q, 'question'), n(e, 'suggested edit')].filter(Boolean).join(' and ') + ' for you';
+}
+function setupView() {
+  if (ui.page) return [back('Setup'), PAGES[ui.page][1]()];
+  return h('div', { class: 'pages' }, Object.entries(PAGES).map(([k, [name, , note]]) => h('button', { type: 'button', onclick: () => openPage(k) },
+    h('strong', {}, name, waiting(k) > 0 && count(waiting(k))), h('span', { class: 'soft' }, waiting(k) ? toDo(k) : note()))));
 }
 
 function fileRow(f) {
@@ -400,11 +438,11 @@ function workshop(topic) {
   const what = topic === 'cv' ? 'resume' : 'profile', all = said(topic), qs = openQuestions(topic), edits = openEdits(topic);
   const queued = S.suggestions.filter((s) => s.target === topic && s.status === 'accepted' && !s.applied).length;
   const note = all.findLast((w) => w.author === 'claude' && w.kind === 'message');
-  return h('section', {}, h('h2', {}, topic === 'cv' ? 'Resume workshop' : 'Profile workshop'),
+  return h('section', {}, h('h2', {}, topic === 'cv' ? 'Work on it with Claude' : 'Adjust it with Claude'),
     !note && !edits.length && !qs.length && h('p', { class: 'soft' }, S.materials[topic] ? `Claude leaves questions and edits here ${nextCheck()}.` : `Once your ${what} is in, Claude leaves questions and edits here.`),
     note && h('blockquote', { class: 'pre' }, note.body),
-    qs.length > 0 && [h('h3', {}, qs.length === 1 ? 'One question for you' : `${qs.length} questions for you`), qs.map(question)],
-    edits.length > 0 && [h('h3', {}, edits.length === 1 ? 'One suggested edit' : `${edits.length} suggested edits`), edits.map(edit)],
+    qs.length > 0 && [h('h3', {}, 'Questions for you', count(qs.length)), qs.map(question)],
+    edits.length > 0 && [h('h3', {}, 'Suggested edits', count(edits.length)), edits.map(edit)],
     queued > 0 && h('p', { class: 'soft' }, `${queued === 1 ? 'One edit' : `${queued} edits`} you accepted will be in your ${what} ${nextCheck()}.`),
     unread(topic) && !qs.length && h('p', { class: 'soft' }, `Claude reads what you sent ${nextCheck()}.`),
     sayBox(topic, `Ask for a change to your ${what}`, topic === 'cv' ? 'For example: make the summary shorter' : 'For example: I would also take part-time work'),
@@ -420,8 +458,8 @@ function edit(s) {
     toast(!yes ? 'Left as it was' : r.applied ? `Your ${what} is updated` : `Accepted. It will be in ${nextCheck()}.`);
   };
   return h('div', { class: 'ask' },
-    s.before && h('p', { class: 'before' }, plain(s.before)),
-    editing ? t : h('p', { class: 'after' }, plain(s.after)),
+    s.before && h('p', { class: 'before' }, h('span', { class: 'soft' }, 'Now: '), plain(s.before)),
+    editing ? t : h('p', { class: 'after' }, h('strong', {}, s.before ? 'Change to: ' : 'Add: '), plain(s.after)),
     s.reason && h('p', { class: 'soft' }, s.reason),
     h('div', { class: 'row' }, btn('Use it', decide(true), 'main'), !editing && btn('Change it', () => { ui.open[key] = true; render(); }), btn('No thanks', decide(false))));
 }
@@ -461,7 +499,7 @@ function setup() {
       const missing = GROUPS.flatMap((g) => g.items).find((q) => q.needed && !String(now[q.id] || '').trim());
       if (missing) { document.getElementById(missing.id).focus(); throw new Error('This one is needed to search: ' + missing.label); }
       await call('save_answers', { p_answers: now, p_finished: true }); setDraft('setup', null); await refresh();
-      if (first) return go(S.materials.cv ? 'jobs' : 'cv'), toast(S.materials.cv ? 'Saved' : 'Saved. Next, add your resume.');
+      if (first) return S.materials.cv ? go('jobs') : openPage('cv'), toast(S.materials.cv ? 'Saved' : 'Saved. Next, add your resume.');
       if (S.materials.profile) { await call('say', { p_body: 'I changed my setup answers. Please update my profile to match.', p_topic: 'profile' }); await refresh(); }
       render(); toast('Saved. Claude updates your profile at the next check.');
     }, 'main'))];
@@ -469,18 +507,21 @@ function setup() {
 
 // ---------- frame ----------
 
-const TABS = { jobs: ['Jobs', jobsView], cv: ['Resume', cvView], profile: ['Profile', profileView], ask: ['Ask', askView] };
+const TABS = { jobs: ['Jobs', jobsView], ask: ['Ask Claude', askView], setup: ['Setup', setupView] };
+// Answers from Claude that have not been opened on this phone yet.
+const answers = () => said('ask').filter((w) => w.author === 'claude' && w.kind === 'message');
+const unseen = () => answers().filter((w) => w.id > Number(getDraft('seen') || 0)).length;
 
 function render() {
-  const waiting = (t) => openQuestions(t).length + openEdits(t).length;
-  const badge = { jobs: S.jobs.filter((j) => j.status === 'new').length, cv: waiting('cv'), profile: waiting('profile'), ask: openQuestions('ask').length };
+  if (ui.tab === 'ask' && unseen()) setDraft('seen', String(Math.max(...answers().map((w) => w.id))));
+  const badge = { jobs: S.jobs.filter((j) => j.status === 'new').length, ask: openQuestions('ask').length + unseen(), setup: waiting('cv') + waiting('profile') };
   const seen = S.person.last_checked_at;
   app.replaceChildren(
-    h('header', {}, h('h1', {}, ui.tab === 'jobs' ? `Hi ${S.person.name.split(' ')[0]}` : TABS[ui.tab][0]),
+    h('header', {}, h('h1', {}, ui.tab === 'jobs' ? `Hi ${S.person.name.split(' ')[0]}` : ui.page ? PAGES[ui.page][0] : TABS[ui.tab][0]),
       h('p', { class: 'soft' }, demo ? 'Sample page with a made-up person. Nothing here is saved.' : seen ? `Claude last checked ${when(seen)}` : `Claude's first check is ${nextCheck()}`)),
     h('main', {}, TABS[ui.tab][1]()),
     h('nav', { 'aria-label': 'Sections' }, Object.entries(TABS).map(([k, [label]]) =>
-      h('button', { type: 'button', 'aria-current': ui.tab === k ? 'page' : null, onclick: () => go(k) }, label, badge[k] > 0 && h('span', { class: 'count', 'aria-label': `${badge[k]} waiting` }, ` ${badge[k]}`)))));
+      h('button', { type: 'button', 'aria-current': ui.tab === k ? 'page' : null, onclick: () => go(k) }, label, badge[k] > 0 && count(badge[k])))));
 }
 
 function message(title, text, retry) {
@@ -501,14 +542,14 @@ function findKey() {
 
 async function boot() {
   try {
-    if (demo) { call = (await import('./demo.js')).demo(); draftSpace = 'demo-'; }
+    if (demo) { call = (await import('./demo.js')).demo(); draftSpace = 'demo-'; setDraft('seen', null); }
     else {
       const key = findKey();
       if (!key) return message('This page needs your personal link', 'Open the full link you were sent.');
       if (!SUPABASE_URL) return message('Not switched on yet', 'This page is still being set up.');
       call = remote(key); draftSpace = key.slice(0, 6) + '-';
     }
-    await refresh(); ui.folder = history.state?.folder ?? null; render();
+    await refresh(); at(history.state); render();
   } catch (e) { e.badLink ? showBadLink() : message("The page didn't load", e.message, true); }
 }
 

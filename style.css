@@ -1,12 +1,12 @@
 /* Plain, like a page of notes: text, thin rules, one accent color. */
 :root {
   --bg: #fff; --ink: #222; --soft: #636363; --line: #e2e2e2; --field: #f7f7f7;
-  --go: #5b46b5; --on-go: #fff; --warn: #8a5200; --gone: #a3352b;
+  --go: #5b46b5; --on-go: #fff; --warn: #8a5200; 
   color-scheme: light dark;
 }
 @media (prefers-color-scheme: dark) {
   :root { --bg: #1e1e1e; --ink: #dcddde; --soft: #a3a3a3; --line: #3a3a3a; --field: #262626;
-    --go: #b3a1ff; --on-go: #1e1a33; --warn: #e6b566; --gone: #f09a90; }
+    --go: #b3a1ff; --on-go: #1e1a33; --warn: #e6b566; }
 }
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
@@ -21,6 +21,12 @@ h4 { font-size: 1rem; }
 main, section, .files, .job, .in, .q, .ask { display: grid; gap: 10px; min-width: 0; }
 main { gap: 18px; }
 section { gap: 12px; }
+section > h3 { margin-top: 10px; }
+.verdict { display: grid; gap: 6px; }
+.pages { display: grid; }
+.pages button { appearance: none; border: 0; border-bottom: 1px solid var(--line); background: none; color: var(--ink); font: inherit; text-align: left; padding: 12px 24px 12px 0; min-height: 64px; cursor: pointer; display: grid; gap: 2px; position: relative; }
+.pages button::after { content: "›"; color: var(--soft); position: absolute; right: 4px; top: 50%; transform: translateY(-50%); }
+.pages .count { color: var(--go); }
 main > section + section { border-top: 1px solid var(--line); padding-top: 18px; }
 .soft { color: var(--soft); font-size: .95rem; font-weight: 400; }
 .pre { white-space: pre-line; }
@@ -81,7 +87,6 @@ details[open] > summary::before { transform: rotate(90deg); }
 .paper .li { padding-left: 16px; position: relative; }
 .ask { border-top: 1px solid var(--line); padding-top: 14px; }
 .before, .after { white-space: pre-line; }
-.before { color: var(--soft); text-decoration: line-through; text-decoration-color: var(--gone); }
 .after { border-left: 3px solid var(--go); padding-left: 12px; }
 .line { white-space: pre-line; }
 .line + .line { border-top: 1px solid var(--line); padding-top: 10px; }
