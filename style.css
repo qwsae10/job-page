@@ -82,7 +82,7 @@ details[open] > summary::after { transform: rotate(225deg); margin-bottom: -4px;
 .paper .l3 { font-weight: 600; margin-top: 4px; }
 .paper .li { padding-left: 16px; position: relative; }
 .paper .li::before { content: "•"; position: absolute; left: 2px; }
-.pre { white-space: pre-line; }
+.pre, .before, .after { white-space: pre-line; }
 .ask, .edit { border-top: 1px solid var(--line); padding-top: 12px; }
 .before { color: var(--soft); text-decoration: line-through; text-decoration-color: var(--gone); }
 .after { background: var(--go-soft); border-radius: 8px; padding: 8px 10px; }

@@ -79,7 +79,7 @@ async function copy(text) {
   catch { toast('Copying is blocked here. Press and hold the text to copy it.'); }
 }
 
-// What she is typing stays on the phone until it is saved.
+// What the person types stays on the phone until it is saved.
 const DRAFT = 'jobpage-draft-';
 let draftSpace = '';
 const getDraft = (k) => { try { return localStorage.getItem(DRAFT + draftSpace + k); } catch { return null; } };
