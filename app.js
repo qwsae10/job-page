@@ -44,7 +44,7 @@ function act(fn) {
   };
 }
 function fail(err) {
-  if (err.badLink) return showBadLink();
+  if (err.badLink) return askPassword();
   toast(err.message || 'Something went wrong. Try again.');
 }
 
@@ -447,8 +447,9 @@ const filesView = () => [h('p', {}, 'Certificates, references, old cover letters
 const phoneView = () => [
   h('p', {}, h('strong', {}, 'iPhone. '), 'Open this page in Safari, tap Share, then Add to Home Screen.'),
   h('p', {}, h('strong', {}, 'Android. '), 'Open the Chrome menu, then tap Add to Home screen.'),
-  h('p', {}, 'This link is the only key to your page. Anyone who has it can open it, so keep it to yourself.'),
-  h('div', { class: 'row' }, btn('Copy my link', () => copy(location.href)))];
+  h('p', {}, 'You may need to type your password once more there. After that the page remembers you.'),
+  h('div', { class: 'row' }, btn('Copy the page address', () => copy(location.origin + location.pathname))),
+  h('section', {}, h('h2', {}, 'Someone else using this phone?'), h('p', {}, 'Sign out, and the page asks for a password again. Everything you saved stays.'), h('div', { class: 'row' }, btn('Sign out', signOut)))];
 
 // ---------- setup: everything that is set once and changed now and then ----------
 
@@ -458,7 +459,7 @@ const PAGES = {
   profile: ['Job search profile', profileView, () => (S.materials.profile ? 'The jobs you are open to, and your limits' : 'Claude writes this from your answers')],
   answers: ['Setup questions', answersView, () => (S.answers?.finished_at ? `Answered ${when(S.answers.updated_at || S.answers.finished_at)}` : 'Not answered yet, about five minutes')],
   files: ['Other files', filesView, () => 'Certificates, references'],
-  phone: ['Keep this page on your phone', phoneView, () => 'Add it to your home screen'],
+  phone: ['This phone', phoneView, () => 'Add to home screen, or sign out'],
 };
 function toDo(topic) {
   const q = openQuestions(topic).length, e = openEdits(topic).length, n = (x, w) => x > 0 && `${x} ${w}${x === 1 ? '' : 's'}`;
@@ -598,30 +599,48 @@ function render() {
 function message(title, text, retry) {
   app.replaceChildren(h('main', { class: 'alone' }, h('h1', {}, title), h('p', {}, text), retry && h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn main', onclick: boot }, 'Try again'))));
 }
-const showBadLink = () => message("This link doesn't open a page", 'Check that you copied all of it, or ask for a new one.');
+// ---------- signing in: one page for everyone, and the password picks whose it opens ----------
 
 const KEY = 'jobpage-key';
+const store = (k) => { try { k ? localStorage.setItem(KEY, k) : localStorage.removeItem(KEY); } catch { /* private mode */ } };
+// Capitals, spaces and dashes don't matter. The password itself is never sent or stored.
+async function keyFrom(password) {
+  const enc = new TextEncoder(), word = password.toLowerCase().normalize('NFKC').replace(/[^\p{L}\p{N}]/gu, '');
+  const base = await crypto.subtle.importKey('raw', enc.encode(word), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: enc.encode('job-page-v1'), iterations: 200000 }, base, 256);
+  return [...new Uint8Array(bits)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+function askPassword(wrong) {
+  store(null);
+  const word = h('input', { id: 'password', type: 'text', autocomplete: 'off', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false', enterkeyhint: 'go' });
+  const go = h('button', { type: 'submit', class: 'btn main' }, 'Open my page');
+  const open = async (e) => {
+    e.preventDefault(); if (!word.value.trim() || go.getAttribute('aria-busy')) return word.focus();
+    go.setAttribute('aria-busy', 'true');
+    try { const key = await keyFrom(word.value); store(key); await boot(key); } catch (err) { fail(err); } finally { go.removeAttribute('aria-busy'); }
+  };
+  app.replaceChildren(h('main', { class: 'alone' }, h('h1', {}, 'Job page'), h('form', { class: 'q', onsubmit: open },
+    h('label', { for: 'password' }, 'Your password'), word, wrong && h('p', { role: 'alert' }, "That password didn't open a page. Check the spelling and try again."), h('div', { class: 'row' }, go))));
+  if (wrong) word.focus();
+}
+function signOut() { store(null); history.replaceState(null, '', location.pathname); S = null; Object.assign(ui, { tab: 'jobs', list: 'board', folder: null, page: null, open: {}, edit: {} }); Object.keys(got).forEach((k) => delete got[k]); uploaded = {}; askPassword(); }
 function findKey() {
   const k = new URLSearchParams(location.hash.slice(1)).get('k');
-  try {
-    if (k) { localStorage.setItem(KEY, k); return k; }
-    const old = localStorage.getItem(KEY);
-    if (old) history.replaceState(null, '', '#k=' + old);
-    return old;
-  } catch { return k; }
+  if (k) { store(k); history.replaceState(history.state, '', location.pathname); return k; }
+  try { return localStorage.getItem(KEY); } catch { return null; }
 }
 
-async function boot() {
+async function boot(typed) {
   try {
     if (demo) { call = (await import('./demo.js')).demo(); draftSpace = 'demo-'; setDraft('seen', null); }
     else {
-      const key = findKey();
-      if (!key) return message('This page needs your personal link', 'Open the full link you were sent.');
+      const key = typeof typed === 'string' ? typed : findKey();
+      if (!key) return askPassword();
       if (!SUPABASE_URL) return message('Not switched on yet', 'This page is still being set up.');
       call = remote(key); draftSpace = key.slice(0, 6) + '-';
     }
     await refresh(); at(history.state); render();
-  } catch (e) { e.badLink ? showBadLink() : message("The page didn't load", e.message, true); }
+  } catch (e) { e.badLink ? askPassword(true) : message("The page didn't load", e.message, true); }
 }
 
 addEventListener('hashchange', () => location.reload());

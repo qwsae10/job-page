@@ -8,6 +8,6 @@ A small phone page for a weekly job list, an application tracker and CV edits. P
 - `demo.js`: a made-up person, shown at `?demo`
 - `db/schema.sql`: the database
 
-Each person opens the page with a private link. The page can only call the `jp_*` database functions, which check that link and return that person's rows. No names, CVs or links belong in this repository.
+Everyone opens the same page and types their own password, which picks whose page opens. The phone turns the password into a long key, and the page can only call the `jp_*` database functions, which check that key and return that person's rows. No names, CVs or passwords belong in this repository.
 
 `vendor/` holds an unmodified copy of [PDF.js](https://github.com/mozilla/pdf.js) (Apache 2.0), with its license.
