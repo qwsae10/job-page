@@ -52,6 +52,8 @@ create table job_page.jobs (
   title text not null,
   company text not null default '',
   location text not null default '',
+  city text not null default '' check (length(city) <= 60),
+  fit text not null default '' check (fit in ('','strong','good','stretch')),
   pay text not null default '',
   url text not null default '' check (url = '' or url ~* '^https?://'),
   url_key text,
@@ -219,7 +221,7 @@ begin
                'created_at', created_at) order by id desc), '[]'::jsonb)
           from job_page.files where person_id = v),
     'jobs', (select coalesce(jsonb_agg(jsonb_build_object('id', j.id, 'title', j.title, 'company', j.company,
-               'location', j.location, 'pay', j.pay, 'url', j.url, 'description', j.description, 'why', j.why, 'concern', j.concern,
+               'location', j.location, 'city', j.city, 'fit', j.fit, 'pay', j.pay, 'url', j.url, 'description', j.description, 'why', j.why, 'concern', j.concern,
                'source', j.source, 'posted_on', j.posted_on, 'checked_open_at', j.checked_open_at,
                'status', j.status, 'status_at', j.status_at, 'started_on', j.started_on, 'applied_on', j.applied_on, 'note', j.note,
                'added_at', j.added_at) order by j.id), '[]'::jsonb)
@@ -503,8 +505,8 @@ begin
                 and (x.url_key = k or (x.name_key = nk and x.added_at > now() - interval '120 days'))) then
       result := 'skipped: seen before';
     else
-      insert into job_page.jobs (person_id, title, company, location, pay, url, url_key, name_key, description, why, concern, posted_on, checked_open_at)
-      values (p_person, title, company, coalesce(j->>'location',''), coalesce(j->>'pay',''), j->>'url', k, nk,
+      insert into job_page.jobs (person_id, title, company, location, city, fit, pay, url, url_key, name_key, description, why, concern, posted_on, checked_open_at)
+      values (p_person, title, company, coalesce(j->>'location',''), left(coalesce(j->>'city',''), 60), coalesce(j->>'fit',''), coalesce(j->>'pay',''), j->>'url', k, nk,
               left(coalesce(j->>'description',''), 20000), coalesce(j->>'why',''), coalesce(j->>'concern',''), nullif(j->>'posted_on','')::date, now());
       result := 'added';
     end if;

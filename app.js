@@ -107,6 +107,7 @@ const back = (label) => h('button', { type: 'button', class: 'link', onclick: ()
 
 const LISTS = { board: 'Board', todo: 'To do', done: 'Done', archived: 'Archived' };
 const IN = { new: 'board', saved: 'todo', applied: 'done', interview: 'done', closed: 'done', dismissed: 'archived' };
+const FITS = { strong: 'Strong fit', good: 'Good fit', stretch: 'Stretch', '': 'Not sorted yet' };
 const TOLD = { saved: 'Moved to To do', applied: 'Marked as applied. It is in Done.', interview: 'Marked as interview', closed: 'Marked as ended', dismissed: "Archived. It won't be suggested again.", new: 'Back on the board' };
 const folderName = (job) => [job.title, job.company, new Date(job.started_on + 'T12:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })].filter(Boolean).join(', ');
 
@@ -118,10 +119,10 @@ async function setStatus(job, status, quiet) {
 }
 
 const fact = (name, value) => h('li', {}, h('span', { class: 'soft' }, `${name}: `), value);
-function facts(job) {
+function facts(job, tagged) {
   return h('ul', { class: 'facts' },
     job.company && fact('Company', h('strong', {}, job.company)),
-    fact('Location', job.location || 'Not listed'),
+    !(tagged && job.location === job.city) && fact('Location', job.location || 'Not listed'),
     fact('Pay', job.pay || 'Not listed'),
     job.posted_on && fact('Posted', day(job.posted_on)),
     job.applied_on && fact('Applied', day(job.applied_on)));
@@ -151,7 +152,7 @@ function entry(job) {
   const kit = S.kits.find((k) => k.job_id === job.id);
   const state = kit?.status === 'asked' ? `Claude is writing this, ready ${nextCheck()}` : kit?.status === 'stuck' ? 'Claude needs the text of the ad' : S.docs.some((d) => d.job_id === job.id) ? 'Resume and letter are inside' : 'Not sent to Claude yet';
   const folder = job.started_on && h('button', { type: 'button', class: 'folder', onclick: () => openFolder(job.id) }, folderName(job), h('span', { class: 'soft' }, state));
-  return h('article', { class: 'job' }, h('h3', {}, job.title), facts(job),
+  return h('article', { class: 'job' }, h('h3', {}, job.title), job.city && h('div', { class: 'tags' }, h('span', { class: 'tag' }, job.city)), facts(job, !!job.city),
     list === 'board' ? about(job) : fold(`about${job.id}`, 'About this job', about(job), job.description || job.why || job.concern),
     folder,
     waited >= 7 && h('blockquote', { class: 'warn' }, `It has been ${waited} days. A short follow-up is reasonable now.`),
@@ -175,7 +176,6 @@ function jobsView() {
   if (ui.folder) { const job = S.jobs.find((j) => j.id === ui.folder); if (job?.started_on) return folderView(job); ui.folder = null; }
   const by = (k) => S.jobs.filter((j) => IN[j.status] === k).sort((a, b) => (k === 'board' ? a.id - b.id : new Date(b.status_at) - new Date(a.status_at)));
   const list = by(ui.list), done = S.answers?.finished_at, cv = S.materials.cv;
-  const week = list.filter((j) => daysSince(j.added_at) < 7), older = list.filter((j) => daysSince(j.added_at) >= 7);
   const empty = {
     board: !done ? null : S.person.last_search_at ? 'Nothing new right now. The next jobs come Monday morning.' : `Your first jobs will be here ${nextCheck()}. After that, new ones come every Monday morning.`,
     todo: 'Jobs you accept go here. Tap Start application on one and it gets its own folder, with a resume and letter written for it.',
@@ -187,10 +187,22 @@ function jobsView() {
         !cv && h('li', {}, h('span', {}, 'Add your resume, or build one from questions.'), btn('Add', () => openPage('cv'), done ? 'main' : '')))),
     h('div', { class: 'tabs', role: 'group', 'aria-label': 'Show' }, Object.entries(LISTS).map(([k, label]) =>
       h('button', { type: 'button', 'aria-pressed': String(ui.list === k), onclick: () => { ui.list = k; render(); } }, label, count(by(k).length)))),
-    ui.list === 'board' && older.length > 0 ? [week.length > 0 && [h('h2', {}, 'New this week'), week.map(entry)], h('h2', {}, 'From earlier'), older.map(entry)] : list.map(entry),
+    ui.list === 'board' ? byFit(list) : list.map(entry),
     !list.length && empty && h('p', { class: 'soft' }, empty),
     ui.list === 'board' && [addJob(), coverage()],
   ];
+}
+
+// The board, strongest fit first. Inside each group, this week's jobs come before older ones.
+function byFit(list) {
+  const fresh = (j) => daysSince(j.added_at) < 7, mixed = list.some(fresh) && !list.every(fresh);
+  return Object.entries(FITS).map(([fit, label]) => {
+    const some = list.filter((j) => (j.fit || '') === fit); if (!some.length) return null;
+    const shut = `shut-${fit}`, d = h('details', { class: 'fit', open: !ui.open[shut], ontoggle: () => { ui.open[shut] = !d.open; } },
+      h('summary', {}, h('h2', {}, label, count(some.length))),
+      mixed ? [[fresh, 'New this week'], [(j) => !fresh(j), 'From earlier']].map(([is, name]) => some.some(is) && [h('p', { class: 'soft' }, name), some.filter(is).map(entry)]) : some.map(entry));
+    return d;
+  });
 }
 
 const count = (n) => h('span', { class: 'count' }, ` (${n})`);
