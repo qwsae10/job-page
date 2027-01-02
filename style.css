@@ -77,6 +77,19 @@ legend { padding: 0; margin-bottom: 8px; }
 .chips span { display: flex; align-items: center; min-height: 44px; padding: 8px 14px; border: 1px solid var(--line); border-radius: 6px; }
 .chips input:checked + span { background: var(--go); border-color: var(--go); color: var(--on-go); }
 .chips input:focus-visible + span { outline: 2px solid var(--go); outline-offset: 2px; }
+.picked { padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 8px; }
+.picked:empty { display: none; }
+.picked li { display: flex; align-items: center; border: 1px solid var(--line); border-radius: 6px; background: var(--field); padding-left: 12px; }
+.picked button { appearance: none; border: 0; background: none; color: var(--soft); font: inherit; font-size: 1.25rem; line-height: 1; min-width: 44px; min-height: 44px; cursor: pointer; }
+.adder { display: flex; gap: 8px; }
+.adder input { flex: 1; min-width: 0; }
+.filters { gap: 22px; }
+.filters > h2 + .soft { margin-top: -16px; }
+.q > .q { gap: 10px; }
+fieldset > .soft { margin: -4px 0 8px; }
+.tick { display: flex; align-items: center; gap: 12px; min-height: 52px; cursor: pointer; }
+.tick input { width: 22px; height: 22px; min-height: 0; flex: none; accent-color: var(--go); }
+.tick span { display: grid; font-weight: 400; }
 .files { gap: 0; }
 details { border-top: 1px solid var(--line); }
 .job details { border-top: 0; }

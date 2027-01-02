@@ -53,6 +53,7 @@ create table job_page.jobs (
   company text not null default '',
   location text not null default '',
   city text not null default '' check (length(city) <= 60),
+  area text not null default '' check (length(area) <= 80), -- which of the person's cities it counts for, or Remote
   fit text not null default '' check (fit in ('','strong','good','stretch')),
   pay text not null default '',
   url text not null default '' check (url = '' or url ~* '^https?://'),
@@ -221,7 +222,7 @@ begin
                'created_at', created_at) order by id desc), '[]'::jsonb)
           from job_page.files where person_id = v),
     'jobs', (select coalesce(jsonb_agg(jsonb_build_object('id', j.id, 'title', j.title, 'company', j.company,
-               'location', j.location, 'city', j.city, 'fit', j.fit, 'pay', j.pay, 'url', j.url, 'description', j.description, 'why', j.why, 'concern', j.concern,
+               'location', j.location, 'city', j.city, 'area', j.area, 'fit', j.fit, 'pay', j.pay, 'url', j.url, 'description', j.description, 'why', j.why, 'concern', j.concern,
                'source', j.source, 'posted_on', j.posted_on, 'checked_open_at', j.checked_open_at,
                'status', j.status, 'status_at', j.status_at, 'started_on', j.started_on, 'applied_on', j.applied_on, 'note', j.note,
                'added_at', j.added_at) order by j.id), '[]'::jsonb)
@@ -493,20 +494,28 @@ select p.id as person_id, p.display_name,
 from job_page.people p left join job_page.answers a on a.person_id = p.id
 where p.active;
 
--- Adds a list of jobs and skips any posting this person has already been shown.
+-- Adds a list of jobs. Skips any posting this person has already been shown, and refuses any outside their cities.
 create function job_page.add_jobs(p_person uuid, p_jobs jsonb) returns table (title text, company text, result text)
 language plpgsql set search_path = '' as $$
-declare j jsonb; k text; nk text;
+declare j jsonb; k text; nk text; ans jsonb; spot text;
 begin
+  select a.answers into ans from job_page.answers a where a.person_id = p_person;
   for j in select * from jsonb_array_elements(p_jobs) loop
     title := j->>'title'; company := coalesce(j->>'company', '');
     k := job_page.url_key(j->>'url'); nk := job_page.name_key(company, title);
-    if exists (select 1 from job_page.jobs x where x.person_id = p_person
+    -- The person's own spelling of the city, or null when the job is not in one they listed.
+    spot := case when lower(trim(j->>'area')) = 'remote'
+      then (select 'Remote' where jsonb_typeof(ans->'place') = 'array' and ans->'place' ? 'Remote')
+      else (select c from jsonb_array_elements_text(case when jsonb_typeof(ans->'cities') = 'array' then ans->'cities' else '[]'::jsonb end) c
+             where lower(trim(c)) = lower(trim(j->>'area')) limit 1) end;
+    if spot is null then
+      result := 'refused: outside their cities';
+    elsif exists (select 1 from job_page.jobs x where x.person_id = p_person
                 and (x.url_key = k or (x.name_key = nk and x.added_at > now() - interval '120 days'))) then
       result := 'skipped: seen before';
     else
-      insert into job_page.jobs (person_id, title, company, location, city, fit, pay, url, url_key, name_key, description, why, concern, posted_on, checked_open_at)
-      values (p_person, title, company, coalesce(j->>'location',''), left(coalesce(j->>'city',''), 60), coalesce(j->>'fit',''), coalesce(j->>'pay',''), j->>'url', k, nk,
+      insert into job_page.jobs (person_id, title, company, location, city, area, fit, pay, url, url_key, name_key, description, why, concern, posted_on, checked_open_at)
+      values (p_person, title, company, coalesce(j->>'location',''), left(coalesce(j->>'city',''), 60), left(spot, 80), coalesce(j->>'fit',''), coalesce(j->>'pay',''), j->>'url', k, nk,
               left(coalesce(j->>'description',''), 20000), coalesce(j->>'why',''), coalesce(j->>'concern',''), nullif(j->>'posted_on','')::date, now());
       result := 'added';
     end if;

@@ -95,7 +95,7 @@ async function refresh() {
   const [all, search] = await Promise.all([call('load'), call('last_search').catch(() => null)]);
   S = { ...all, search };
 }
-// A folder and a Setup page each get a step in the phone's Back button.
+// A folder and a Settings page each get a step in the phone's Back button.
 function go(tab) { if (history.state) history.replaceState(null, ''); Object.assign(ui, { tab, folder: null, page: null }); render(); scrollTo(0, 0); }
 function at(state) { ui.folder = state?.folder ?? null; ui.page = state?.page ?? null; if (ui.folder) ui.tab = 'jobs'; if (ui.page) ui.tab = 'setup'; }
 function open(state) { history[history.state ? 'replaceState' : 'pushState'](state, ''); at(state); render(); scrollTo(0, 0); }
@@ -172,9 +172,18 @@ function outcome(job) {
   return h('label', { class: 'inline', for: `st${job.id}` }, 'Status', pick);
 }
 
+// The board only holds jobs in the person's own cities, so taking a city out takes its jobs off too.
+const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
+function inPlace(job) {
+  const a = S.answers?.answers || {};
+  if (!job.area || !Array.isArray(a.cities)) return true;
+  return job.area === 'Remote' ? (a.place || []).includes('Remote') : a.cities.some((c) => same(c, job.area));
+}
+const board = () => S.jobs.filter((j) => j.status === 'new' && inPlace(j));
+
 function jobsView() {
   if (ui.folder) { const job = S.jobs.find((j) => j.id === ui.folder); if (job?.started_on) return folderView(job); ui.folder = null; }
-  const by = (k) => S.jobs.filter((j) => IN[j.status] === k).sort((a, b) => (k === 'board' ? a.id - b.id : new Date(b.status_at) - new Date(a.status_at)));
+  const by = (k) => (k === 'board' ? board() : S.jobs.filter((j) => IN[j.status] === k)).sort((a, b) => (k === 'board' ? a.id - b.id : new Date(b.status_at) - new Date(a.status_at)));
   const list = by(ui.list), done = S.answers?.finished_at, cv = S.materials.cv;
   const empty = {
     board: !done ? null : S.person.last_search_at ? 'Nothing new right now. The next jobs come Monday morning.' : `Your first jobs will be here ${nextCheck()}. After that, new ones come every Monday morning.`,
@@ -255,7 +264,7 @@ function folderView(job) {
     IN[job.status] === 'done' && outcome(job),
     asked && h('blockquote', {}, `Claude is working on this. New drafts will be here ${nextCheck()}.`),
     kit?.status === 'stuck' && h('blockquote', { class: 'warn' }, kit.notes || 'Claude could not open this ad. Paste its text under "The ad", then ask for drafts again.'),
-    !S.materials.cv && h('blockquote', { class: 'warn' }, 'Add your resume in Setup first. Every tailored one starts from it.'),
+    !S.materials.cv && h('blockquote', { class: 'warn' }, 'Add your resume in Settings first. Every tailored one starts from it.'),
     kit?.verdict && h('blockquote', { class: 'verdict' }, kit.verdict.split('\n').filter(Boolean).map(verdictLine)),
     S.materials.cv && !has && !asked && h('div', { class: 'ask' }, h('label', { for: `ask${job.id}` }, 'Anything Claude should know before writing?'),
       h('p', { class: 'soft' }, 'You can leave this blank. Claude writes your resume, letter and form answers for this job after you submit.'), want, h('div', { class: 'row' }, send('Submit when ready', 'main'))),
@@ -448,10 +457,10 @@ function profileView() {
   if (!S.answers?.finished_at) return [h('p', {}, 'Your profile is made from your setup answers, so start there.'), h('div', { class: 'row' }, btn('Answer the questions', () => openPage('answers'), 'main'))];
   return withWorkshop('profile', h('section', {}, h('h2', {}, KINDS.profile),
     ui.edit['mat-profile'] ? materialEditor('profile') : p ? master('profile') : h('p', { class: 'soft' }, `Claude turns your answers into a short profile: the jobs you are open to, the ones you are not, and your limits. It will be here ${nextCheck()}.`),
-    p && h('p', { class: 'soft' }, 'Claude searches from this profile every Monday.')));
+    p && h('p', { class: 'soft' }, 'Claude reads this with your job search filters in Settings. If they disagree, the filters win.')));
 }
 
-const answersView = () => [h('p', {}, S.answers?.finished_at ? 'Change anything here and Claude updates your profile to match.' : 'Answer what you can and leave the rest blank. What you type stays on this phone until you save.'), setup()];
+const answersView = () => [h('p', {}, S.answers?.finished_at ? 'Change anything here and Claude updates your profile to match. Cities, job titles, hours and pay are in the job search filters in Settings.' : 'Answer what you can and leave the rest blank. What you type stays on this phone until you save.'), setup()];
 
 const filesView = () => [h('p', {}, 'Certificates, references, old cover letters. Claude can use these when it writes for you.'), uploader('other', 'Choose a file', { big: true }),
   S.files.length > 0 && h('section', {}, h('h2', {}, 'Everything you uploaded', count(S.files.length)), S.files.map(fileRow))];
@@ -463,7 +472,7 @@ const phoneView = () => [
   h('div', { class: 'row' }, btn('Copy the page address', () => copy(location.origin + location.pathname))),
   h('section', {}, h('h2', {}, 'Someone else using this phone?'), h('p', {}, 'Sign out, and the page asks for a password again. Everything you saved stays.'), h('div', { class: 'row' }, btn('Sign out', signOut)))];
 
-// ---------- setup: everything that is set once and changed now and then ----------
+// ---------- settings: everything that is set once and changed now and then ----------
 
 const PAGES = {
   cv: ['Resume', cvView, () => (S.materials.cv ? `Last changed ${when(S.materials.cv.created_at)}` : 'Not added yet')],
@@ -478,9 +487,11 @@ function toDo(topic) {
   return [n(q, 'question'), n(e, 'suggested edit')].filter(Boolean).join(' and ') + ' for you';
 }
 function setupView() {
-  if (ui.page) return [back('Setup'), PAGES[ui.page][1]()];
-  return h('div', { class: 'pages' }, Object.entries(PAGES).map(([k, [name, , note]]) => h('button', { type: 'button', onclick: () => openPage(k) },
-    h('strong', {}, name, waiting(k) > 0 && count(waiting(k))), h('span', { class: 'soft' }, waiting(k) ? toDo(k) : note()))));
+  if (ui.page) return [back('Settings'), PAGES[ui.page][1]()];
+  const mine = Object.keys(PAGES).filter((k) => waiting(k) > 0);
+  return [mine.length > 0 && h('section', {}, h('h2', {}, 'Waiting for you'), h('div', { class: 'row' }, mine.map((k) => h('button', { type: 'button', class: 'btn', onclick: () => openPage(k) }, PAGES[k][0], count(waiting(k)))))),
+    filters(), h('section', {}, h('h2', {}, 'Everything else'), h('div', { class: 'pages' }, Object.entries(PAGES).map(([k, [name, , note]]) => h('button', { type: 'button', onclick: () => openPage(k) },
+    h('strong', {}, name, waiting(k) > 0 && count(waiting(k))), h('span', { class: 'soft' }, waiting(k) ? toDo(k) : note())))))];
 }
 
 function fileRow(f) {
@@ -559,46 +570,117 @@ function askView() {
     sayBox('ask', 'Your message', 'For example: I have an interview Thursday. What should I prepare?')];
 }
 
-// ---------- setup ----------
+// ---------- setup questions ----------
+
+// One question. `get` and `set` decide where the answer lives: a draft in the interview, or saved at once in the filters.
+function field(q, get, set, quick) {
+  const hint = q.hint && h('p', { class: 'soft', id: `${q.id}-h` }, q.hint);
+  if (q.list) return h('div', { class: 'q' }, h('label', { for: q.id }, q.label), hint, listBox(q, get, set));
+  if (q.pick) {
+    const on = (o) => (q.many ? (get() || []).includes(o) : get() === o);
+    return h('fieldset', {}, h('legend', {}, q.label), hint, h('div', { class: 'chips' }, q.pick.map((o) => {
+      const i = h('input', { type: q.many ? 'checkbox' : 'radio', name: q.id, id: `${q.id}-${o}`, onchange: () => set(q.many ? q.pick.filter((x) => (x === o ? i.checked : on(x))) : o) });
+      i.checked = on(o); return h('label', { for: `${q.id}-${o}` }, i, h('span', {}, o)); })));
+  }
+  const t = h('textarea', { rows: q.rows, id: q.id, maxlength: 3000, 'aria-describedby': hint ? `${q.id}-h` : null, oninput: () => { if (!quick) set(t.value); grow(t); }, onchange: () => quick && set(t.value.trim()) });
+  t.value = get() || ''; requestAnimationFrame(() => t.isConnected && t.value && grow(t));
+  return h('div', { class: 'q' }, h('label', { for: q.id }, q.label), hint, t);
+}
+
+// A list the person builds one line at a time, such as cities. Each line has its own remove button.
+function listBox(q, get, set, { fixed = [], check } = {}) {
+  const box = h('div', { class: 'q' }), input = h('input', { id: q.id, autocomplete: 'off', maxlength: 80, enterkeyhint: 'done', placeholder: q.list });
+  const now = () => (Array.isArray(get()) ? get() : []), mine = () => now().filter((x) => !fixed.includes(x));
+  const change = (next) => { const saving = set(next); draw(); saving?.catch?.(fail); };
+  const add = () => {
+    const words = input.value.trim().replace(/\s+/g, ' '); if (!words) return;
+    const problem = check?.(words); if (problem) return toast(problem);
+    input.value = ''; if (now().some((x) => same(x, words))) return toast('That is already in your list.');
+    if (now().length >= 40) return toast('That is 40. Take one out first.');
+    change([...now(), words]);
+  };
+  const rows = h('ul', { class: 'picked' });
+  const draw = () => rows.replaceChildren(...mine().map((x) => h('li', {}, h('span', {}, x), h('button', { type: 'button', 'aria-label': `Remove ${x}`, onclick: () => change(now().filter((y) => y !== x)) }, '×'))));
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
+  input.addEventListener('change', add);
+  box.append(rows, h('div', { class: 'adder' }, input, h('button', { type: 'button', class: 'btn', onclick: add }, 'Add'))); draw();
+  return box;
+}
 
 function setup() {
-  const saved = S.answers?.answers || {};
-  let now; try { now = { ...saved, ...JSON.parse(getDraft('setup') || '{}') }; } catch { now = { ...saved }; }
-  const keep = () => setDraft('setup', JSON.stringify(now));
-  const field = (q) => {
-    if (q.pick) {
-      const on = (o) => (q.many ? (now[q.id] || []).includes(o) : now[q.id] === o);
-      return h('fieldset', {}, h('legend', {}, q.label), h('div', { class: 'chips' }, q.pick.map((o) => {
-        const i = h('input', { type: q.many ? 'checkbox' : 'radio', name: q.id, id: `${q.id}-${o}`, onchange: () => {
-          now[q.id] = q.many ? q.pick.filter((x) => (x === o ? i.checked : on(x))) : o; keep(); } });
-        i.checked = on(o); return h('label', { for: `${q.id}-${o}` }, i, h('span', {}, o)); })));
-    }
-    const t = h('textarea', { rows: q.rows, id: q.id, maxlength: 3000, 'aria-describedby': q.hint ? `${q.id}-h` : null, oninput: () => { now[q.id] = t.value; keep(); grow(t); } });
-    t.value = now[q.id] || ''; requestAnimationFrame(() => t.isConnected && t.value && grow(t));
-    return h('div', { class: 'q' }, h('label', { for: q.id }, q.label), q.hint && h('p', { class: 'soft', id: `${q.id}-h` }, q.hint), t);
-  };
-  const first = !S.answers?.finished_at;
-  return [GROUPS.map((g) => h('section', {}, h('h2', {}, g.title), g.items.map(field))),
+  const first = !S.answers?.finished_at, groups = GROUPS.map((g) => ({ ...g, items: g.items.filter((q) => first || !q.filter) }));
+  // Only what was changed here is kept as a draft, so an old draft can't undo a newer filter.
+  let mine; try { mine = JSON.parse(getDraft('setup') || '{}'); } catch { mine = {}; }
+  const now = () => ({ ...S.answers?.answers, ...mine });
+  const put = (id) => (v) => { mine[id] = v; setDraft('setup', JSON.stringify(mine)); };
+  return [groups.map((g) => h('section', {}, h('h2', {}, g.title), g.items.map((q) => field(q, () => now()[q.id], put(q.id))))),
     h('div', { class: 'row' }, btn(first ? 'Save and start my search' : 'Save changes', async () => {
-      const missing = GROUPS.flatMap((g) => g.items).find((q) => q.needed && !String(now[q.id] || '').trim());
+      const a = now(), empty = (v) => !String(v || '').trim();
+      const missing = groups.flatMap((g) => g.items).find((q) => q.needed && empty(a[q.id]) && !(q.id === 'cities' && (a.place || []).includes('Remote')));
       if (missing) { document.getElementById(missing.id).focus(); throw new Error('This one is needed to search: ' + missing.label); }
-      await call('save_answers', { p_answers: now, p_finished: true }); setDraft('setup', null); await refresh();
+      await refresh(); await call('save_answers', { p_answers: now(), p_finished: true }); setDraft('setup', null); await refresh();
       if (first) return S.materials.cv ? go('jobs') : openPage('cv'), toast(S.materials.cv ? 'Saved' : 'Saved. Next, add your resume.');
       if (S.materials.profile) { await call('say', { p_body: 'I changed my setup answers. Please update my profile to match.', p_topic: 'profile' }); await refresh(); }
       render(); toast('Saved. Claude updates your profile at the next check.');
     }, 'main'))];
 }
 
+// ---------- job search filters: shown at the top of Settings, each change is saved at once ----------
+
+const SITES = ['Indeed', 'ZipRecruiter', "Employers' own websites"];
+const AGAIN = 'Please search again with my new filters.';
+const BLOCKED = /linked\s*in|glassdoor|facebook/i;
+
+// Quick taps wait in line, so two changes at once both get saved.
+let pending = {}, line = Promise.resolve();
+function saveFilter(id, value) {
+  pending[id] = value;
+  const save = async () => {
+    try {
+      await refresh(); // start from the newest copy, so nothing Claude added is lost
+      const before = board().length, sent = { ...pending }, answers = { ...S.answers?.answers, ...sent };
+      await call('save_answers', { p_answers: answers, p_finished: false });
+      S.answers = { ...S.answers, answers };
+      for (const k in sent) if (pending[k] === sent[k]) delete pending[k];
+      const gone = before - board().length;
+      toast(gone > 0 ? `Saved. ${gone} ${gone === 1 ? 'job' : 'jobs'} outside your places came off the board.` : 'Saved');
+    } catch (e) { pending = {}; if (!e.badLink) render(); throw e; }
+  };
+  return (line = line.catch(() => {}).then(save));
+}
+
+function filters() {
+  const a = () => ({ ...S.answers?.answers, ...pending }), q = (id) => GROUPS.flatMap((g) => g.items).find((x) => x.id === id);
+  const show = (id, more) => field({ ...q(id), ...more }, () => a()[id], (v) => saveFilter(id, v).catch(fail), true);
+  const sites = () => (Array.isArray(a().sites) ? a().sites : SITES), last = S.search?.sources || [];
+  const seen = (name) => { const x = last.find((s) => same(s.name || '', name) || (/^employer/i.test(name) && /^employer/i.test(s.name || ''))); return x ? `${Number(x.looked_at) || 0} checked, ${Number(x.added) || 0} added on ${day(S.search.ran_at)}` : 'Not searched yet'; };
+  const site = (name) => { const i = h('input', { type: 'checkbox', onchange: () => saveFilter('sites', i.checked ? [...sites(), name] : sites().filter((x) => x !== name)).catch(fail) }); i.checked = sites().includes(name);
+    return h('label', { class: 'tick' }, i, h('span', {}, name, h('span', { class: 'soft' }, seen(name)))); };
+  const asked = S.workshop.some((w) => w.body === AGAIN && !w.handled);
+  return h('section', { class: 'filters' }, h('h2', {}, 'Job search filters'),
+    h('p', { class: 'soft' }, 'Claude follows these in every search. Changes save right away.'),
+    show('cities', { label: 'Cities or regions', hint: 'You only see jobs in these places.' }),
+    show('place'), show('commute', { label: 'Longest trip from those places' }),
+    show('job_titles', { label: 'Job titles', hint: S.answers?.finished_at || a().job_titles?.length ? null : 'Leave this empty if you want ideas.' }),
+    field({ id: 'title_match', label: 'How closely should jobs match those titles?', pick: ['Similar ones too', 'Only these titles'] }, () => a().title_match || 'Similar ones too', (v) => saveFilter('title_match', v).catch(fail)),
+    h('fieldset', {}, h('legend', {}, 'Job websites'), SITES.map(site)),
+    h('div', { class: 'q' }, h('label', { for: 'more_sites' }, 'Other websites to check'), h('p', { class: 'soft' }, "LinkedIn can't be searched from here. Set an alert there and add what you like under Jobs."),
+      listBox({ id: 'more_sites', list: 'For example: higheredjobs.com' }, sites, (v) => saveFilter('sites', v), { fixed: SITES, check: (w) => BLOCKED.test(w) && "Claude can't search that site. Set an alert there and add the jobs you like under Jobs." })),
+    show('type'), show('pay', { rows: 1 }),
+    S.answers?.finished_at && (asked ? h('blockquote', {}, `Claude searches again with these ${nextCheck()}.`)
+      : h('div', { class: 'row' }, btn('Search again with these', async () => { await call('say', { p_body: AGAIN, p_topic: 'ask' }); await refresh(); render(); toast(`Sent. New jobs will be here ${nextCheck()}.`); }, 'main'))));
+}
+
 // ---------- frame ----------
 
-const TABS = { jobs: ['Jobs', jobsView], ask: ['Ask Claude', askView], setup: ['Setup', setupView] };
+const TABS = { jobs: ['Jobs', jobsView], ask: ['Ask Claude', askView], setup: ['Settings', setupView] };
 // Answers from Claude that have not been opened on this phone yet.
 const answers = () => said('ask').filter((w) => w.author === 'claude' && w.kind === 'message');
 const unseen = () => answers().filter((w) => w.id > Number(getDraft('seen') || 0)).length;
 
 function render() {
   if (ui.tab === 'ask' && unseen()) setDraft('seen', String(Math.max(...answers().map((w) => w.id))));
-  const badge = { jobs: S.jobs.filter((j) => j.status === 'new').length, ask: openQuestions('ask').length + unseen(), setup: waiting('cv') + waiting('profile') };
+  const badge = { jobs: board().length, ask: openQuestions('ask').length + unseen(), setup: waiting('cv') + waiting('profile') };
   const seen = S.person.last_checked_at;
   app.replaceChildren(
     h('header', {}, h('h1', {}, ui.tab === 'jobs' ? `Hi ${S.person.name.split(' ')[0]}` : ui.page ? PAGES[ui.page][0] : TABS[ui.tab][0]),
@@ -635,7 +717,7 @@ function askPassword(wrong) {
     h('label', { for: 'password' }, 'Your password'), word, wrong && h('p', { role: 'alert' }, "That password didn't open a page. Check the spelling and try again."), h('div', { class: 'row' }, go))));
   if (wrong) word.focus();
 }
-function signOut() { store(null); history.replaceState(null, '', location.pathname); S = null; Object.assign(ui, { tab: 'jobs', list: 'board', folder: null, page: null, open: {}, edit: {} }); Object.keys(got).forEach((k) => delete got[k]); uploaded = {}; askPassword(); }
+function signOut() { store(null); history.replaceState(null, '', location.pathname); S = null; pending = {}; Object.assign(ui, { tab: 'jobs', list: 'board', folder: null, page: null, open: {}, edit: {} }); Object.keys(got).forEach((k) => delete got[k]); uploaded = {}; askPassword(); }
 function findKey() {
   const k = new URLSearchParams(location.hash.slice(1)).get('k');
   if (k) { store(k); history.replaceState(history.state, '', location.pathname); return k; }
